@@ -269,8 +269,8 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function dayKeyInZone(timeZone) {
-      const now = new Date()
+    function dayKeyInZone(timeZone, time) {
+      const now = time === undefined ? new Date() : new Date(time)
       const key = timeZone || ''
       let formatter = dayKeyFormatters.get(key)
       if (formatter === undefined) {
@@ -1118,6 +1118,21 @@ window.__ModuleLoader__.load({
           name: 'main',
           key: PANEL_KEY,
         }, PanelPage))
+      },
+      __test: {
+        aggregateRows,
+        collectMissingModels,
+        costOfUsage,
+        dayKeyInZone,
+        findModelPricing,
+        formatClock,
+        formatDay,
+        formatEstimate,
+        formatRub,
+        formatTokens,
+        modelLabel,
+        peakRuleText,
+        text,
       },
     }
   },

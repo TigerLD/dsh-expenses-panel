@@ -1,0 +1,224 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+let captured = null
+
+globalThis.window = {
+  __ModuleLoader__: {
+    load(entry) {
+      captured = entry
+    },
+  },
+}
+
+await import('../client.js')
+
+class ComponentStub {
+  constructor(props) {
+    this.props = props
+    this.state = {}
+  }
+}
+
+const ReactStub = {
+  createElement: () => null,
+  memo: (component) => component,
+  Component: ComponentStub,
+  Fragment: 'fragment',
+  useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+  useEffect: () => {},
+  useRef: (initial) => ({ current: initial }),
+  useCallback: (fn) => fn,
+  useMemo: (fn) => fn(),
+}
+
+assert.ok(captured, 'client module должен зарегистрироваться в загрузчике')
+const plugin = captured.factory((name) => {
+  assert.equal(name, 'react')
+  return ReactStub
+})
+const helpers = plugin.__test
+assert.ok(helpers, 'клиент должен экспортировать __test')
+
+const PRICING = {
+  models: {
+    'deepseek-flash': {
+      cacheHit: { peak: 0.006, offPeak: 0.003 },
+      cacheMiss: { peak: 0.3, offPeak: 0.15 },
+      output: { peak: 1.2, offPeak: 0.6 },
+    },
+    'deepseek-v4-pro': {
+      cacheHit: { peak: 0.044, offPeak: 0.022 },
+      cacheMiss: { peak: 1.32, offPeak: 0.66 },
+      output: { peak: 3.96, offPeak: 1.98 },
+    },
+  },
+}
+
+test('форматирование стоимости и времени', () => {
+  assert.equal(helpers.formatEstimate(null), '—')
+  assert.equal(helpers.formatEstimate({ rub: 12.34, missing: [] }), '12,34 ₽')
+  assert.equal(helpers.formatEstimate({ rub: 0, missing: ['model'] }), '—*')
+  assert.equal(helpers.formatEstimate({ rub: 12.34, missing: ['model'] }), '12,34 ₽*')
+  assert.equal(helpers.formatTokens(1234567).replace(/\s/g, ' '), '1 234 567')
+
+  const ts = Date.UTC(2026, 11, 16, 10, 0, 0) // 16.12.2026 10:00 UTC
+  assert.equal(helpers.formatClock(ts, 'UTC'), '10:00')
+  assert.equal(helpers.formatClock(ts, 'Europe/Moscow'), '13:00')
+  assert.equal(helpers.formatClock(Date.UTC(2026, 11, 16, 22, 0, 0), 'Europe/Moscow'), '01:00')
+  const day = helpers.formatDay(ts, 'Europe/Moscow')
+  assert.ok(day.includes('16') && day.includes('2026'))
+
+  assert.equal(helpers.dayKeyInZone('UTC', Date.UTC(2026, 11, 16, 22, 0, 0)), '2026-12-16')
+  assert.equal(
+    helpers.dayKeyInZone('Europe/Moscow', Date.UTC(2026, 11, 16, 22, 0, 0)),
+    '2026-12-17',
+  )
+
+  const rule = helpers.peakRuleText(
+    {
+      peakWindowsUtc: [[60, 240], [360, 600]],
+      peakWeekdays: [1, 2, 3, 4, 5],
+    },
+    'Europe/Moscow',
+  )
+  assert.ok(rule.includes('01:00–04:00'))
+  assert.ok(rule.includes('06:00–10:00'))
+  assert.ok(rule.includes('04:00–07:00'))
+  assert.ok(rule.includes('09:00–13:00'))
+  assert.ok(rule.includes('по будням'))
+  assert.ok(rule.includes('Праздники КНР не учитываются'))
+})
+
+test('сопоставление моделей и расчёт стоимости', () => {
+  const models = PRICING.models
+  assert.equal(helpers.findModelPricing('deepseek-flash', models), models['deepseek-flash'])
+  assert.equal(helpers.findModelPricing('deepseek-v4-flash', models), models['deepseek-flash'])
+  assert.equal(helpers.findModelPricing('deepseek-v4.1-flash-1214', models), models['deepseek-flash'])
+  assert.equal(helpers.findModelPricing('deepseek-v4-pro-0813', models), models['deepseek-v4-pro'])
+  assert.equal(helpers.findModelPricing('qwen3-pro', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-chat', models), null)
+  assert.equal(helpers.findModelPricing('our-free-model::deepseek-flash', models), null)
+  assert.equal(helpers.modelLabel('our-free-model::deepseek-flash'), 'our-free-model/deepseek-flash')
+  assert.equal(helpers.modelLabel('deepseek-flash'), 'deepseek-flash')
+
+  const usage = {
+    'deepseek-flash': {
+      peak: { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 1000000 },
+      offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    },
+  }
+  const cost = helpers.costOfUsage(usage, PRICING, 100)
+  // $0.3 за 1M входа + $1.2 за 1M выхода = $1.5 × 100 ₽/$ = 150 ₽
+  assert.ok(Math.abs(cost.rub - 150) < 1e-9)
+  assert.deepEqual(cost.missing, [])
+
+  const cacheUsage = {
+    'deepseek-flash': {
+      peak: { input: 0, cacheRead: 1000000, cacheWrite: 0, output: 0 },
+      offPeak: { input: 0, cacheRead: 0, cacheWrite: 1000000, output: 0 },
+    },
+  }
+  const cacheCost = helpers.costOfUsage(cacheUsage, PRICING, 100)
+  // $0.006 за кэш-хит + $0.15 за запись в кэш (как cache-miss) = $0.156 × 100
+  assert.ok(Math.abs(cacheCost.rub - 15.6) < 1e-9)
+
+  const unknownUsage = {
+    'our-free-model::deepseek-flash': {
+      peak: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    },
+  }
+  const unknownCost = helpers.costOfUsage(unknownUsage, PRICING, 100)
+  assert.equal(unknownCost.rub, 0)
+  assert.deepEqual(unknownCost.missing, ['our-free-model/deepseek-flash'])
+})
+
+test('агрегация по моделям и периодам', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const rows = [
+    {
+      input: 10,
+      cacheRead: 2,
+      cacheWrite: 0,
+      output: 3,
+      requests: 1,
+      toolCalls: 1,
+      models: {
+        'deepseek-flash': {
+          peak: { input: 10, cacheRead: 2, cacheWrite: 0, output: 3 },
+          offPeak: zero,
+        },
+      },
+      today: {
+        input: 10,
+        cacheRead: 2,
+        cacheWrite: 0,
+        output: 3,
+        requests: 1,
+        toolCalls: 1,
+        models: {
+          'deepseek-flash': {
+            peak: { input: 10, cacheRead: 2, cacheWrite: 0, output: 3 },
+            offPeak: zero,
+          },
+        },
+      },
+    },
+    {
+      input: 4,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 1,
+      requests: 2,
+      toolCalls: 0,
+      models: {
+        'deepseek-v4-pro': {
+          peak: zero,
+          offPeak: { input: 4, cacheRead: 0, cacheWrite: 0, output: 1 },
+        },
+      },
+      today: {
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        requests: 0,
+        toolCalls: 0,
+        models: {},
+      },
+    },
+  ]
+
+  const all = helpers.aggregateRows(rows, (row) => row)
+  assert.equal(all.input, 14)
+  assert.equal(all.cacheRead, 2)
+  assert.equal(all.output, 4)
+  assert.equal(all.requests, 3)
+  assert.equal(all.toolCalls, 1)
+  assert.equal(all.models['deepseek-flash'].peak.input, 10)
+  assert.equal(all.models['deepseek-v4-pro'].offPeak.input, 4)
+
+  const today = helpers.aggregateRows(rows, (row) => row.today)
+  assert.equal(today.input, 10)
+  assert.equal(today.output, 3)
+  assert.equal(today.requests, 1)
+  assert.equal(today.toolCalls, 1)
+  assert.equal(today.models['deepseek-flash'].peak.input, 10)
+  assert.equal(today.models['deepseek-v4-pro'], undefined)
+
+  const missing = helpers.collectMissingModels(
+    [
+      {
+        models: {
+          'our-free-model::deepseek-flash': {
+            peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+            offPeak: zero,
+          },
+        },
+      },
+    ],
+    PRICING,
+  )
+  assert.deepEqual(missing, ['our-free-model/deepseek-flash'])
+})
