@@ -35,9 +35,31 @@
 
 Браузер получает JSON с локального маршрута `/expenses-panel/data` того же приложения; параметры `?refresh=1` и `?rates=1` принудительно обновляют журналы и тарифы/курс соответственно.
 
-## Установка
+## Установка из GitHub
 
-Плагин устанавливается из локальной папки через **Plugins → Add plugin**. После включения раздел появляется в левой панели.
+Репозиторий приватный, поэтому нужны доступ к нему и настроенные Git-учётные данные (credential helper или SSH). В терминале, где доступна команда `dsh` (установленный DeepSeek Harness):
+
+```powershell
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
+```
+
+Вместо `desktop` укажите имя своего профиля. Для фиксированной версии добавьте тег:
+
+```powershell
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.0.0"
+```
+
+Если HTTPS-доступ к приватному репозиторию не настроен, используйте SSH-форму:
+
+```powershell
+dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-panel.git"
+```
+
+После установки плагин появляется в профиле (при включённом HMR — без перезапуска, иначе перезапустите DeepSeek Harness) и добавляет раздел «Расходы» в левую панель. Удалить плагин: `dsh plugin --profile desktop remove @local/expenses-panel`.
+
+## Установка из локальной папки
+
+Локальную копию можно установить через **Plugins → Add plugin**, указав папку с `package.json`. После включения раздел появляется в левой панели.
 
 ## Проверка
 
@@ -50,3 +72,7 @@
 - `test/host.test.mjs` — тесты серверной части (тарифы, курс, модели, периоды, кеш).
 - `locale/ru.json`, `locale/en.json` — название и описание плагина.
 - `icon.svg` — иконка.
+
+## Лицензия
+
+MIT — см. [LICENSE](LICENSE).

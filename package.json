@@ -2,6 +2,7 @@
   "name": "@local/expenses-panel",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "description": "Панель «Расходы» для веб-интерфейса DeepSeek Harness: токены, запросы к модели и вызовы инструментов по всем сессиям; учитываются модель, провайдер и время запроса. Тарифы берутся с официального сайта DeepSeek (только для провайдеров DeepSeek), стоимость пересчитывается в рубли по курсу ЦБ РФ.",
   "repository": {
     "type": "git",
@@ -27,7 +28,8 @@
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
-    "README.md"
+    "README.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
