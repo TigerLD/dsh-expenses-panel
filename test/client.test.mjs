@@ -108,6 +108,8 @@ test('сопоставление моделей и расчёт стоимост
   assert.equal(helpers.findModelPricing('deepseek-v4-pro-0813', models), models['deepseek-v4-pro'])
   assert.equal(helpers.findModelPricing('qwen3-pro', models), null)
   assert.equal(helpers.findModelPricing('deepseek-chat', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-prompt-x', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-professional', models), null)
   assert.equal(helpers.findModelPricing('our-free-model::deepseek-flash', models), null)
   assert.equal(helpers.modelLabel('our-free-model::deepseek-flash'), 'our-free-model/deepseek-flash')
   assert.equal(helpers.modelLabel('deepseek-flash'), 'deepseek-flash')

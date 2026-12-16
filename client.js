@@ -405,11 +405,14 @@ window.__ModuleLoader__.load({
       if (models[short]) return models[short]
       const keys = Object.keys(models)
       if (short.indexOf('deepseek') === 0) {
-        const needle =
-          short.indexOf('flash') >= 0 ? 'flash' : short.indexOf('pro') >= 0 ? 'pro' : null
-        if (!needle) return null
-        const key = keys.find((item) => item.indexOf(needle) >= 0)
-        if (key) return models[key]
+        if (/(^|[-_.])flash($|[-_.0-9])/.test(short)) {
+          const key = keys.find((item) => item.indexOf('flash') >= 0)
+          if (key) return models[key]
+        }
+        if (/(^|[-_.])pro($|[-_.0-9])/.test(short)) {
+          const key = keys.find((item) => item.indexOf('pro') >= 0)
+          if (key) return models[key]
+        }
       }
       return null
     }
