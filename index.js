@@ -1,0 +1,684 @@
+/**
+ * Серверная часть панели «Расходы».
+ *
+ * Сводит каждый сохранённый журнал сессии в одну строку, разбивая расход
+ * токенов по модели и тарифному периоду (пик / непик), и отдаёт готовый JSON
+ * по адресу /expenses-panel/data. Браузерная часть журналы сессий не читает.
+ *
+ * Дополнительно серверная часть получает:
+ *   - цены моделей с официальной страницы DeepSeek (api-docs.deepseek.com);
+ *   - курс доллара ЦБ РФ (cbr.ru).
+ * Обе величины кешируются в памяти и обновляются по TTL или по запросу.
+ *
+ * В строку сессии попадают:
+ *   - события `assistant/message` — запросы к модели, модель и расход токенов;
+ *   - события `tool/call` — вызовы инструментов;
+ *   - токены — раздельно по модели и периоду (пик / непик), а также за сегодня.
+ *
+ * Пиковыми считаются интервалы 01:00–04:00 и 06:00–10:00 UTC по будням
+ * (понедельник–пятница), как указано на странице цен DeepSeek. Праздники КНР
+ * не учитываются.
+ */
+
+const ROUTE_PATH = '/expenses-panel/data'
+const READ_CONCURRENCY = 4
+const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
+const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
+const PRICING_TTL_MS = 6 * 60 * 60 * 1000
+const RATE_TTL_MS = 60 * 60 * 1000
+const FETCH_TIMEOUT_MS = 6000
+const ERROR_COOLDOWN_MS = 5 * 60 * 1000
+
+/** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
+const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
+/** Дни недели (0 — воскресенье) с пиковыми ценами: понедельник–пятница. */
+const DEFAULT_PEAK_WEEKDAYS = [1, 2, 3, 4, 5]
+
+/** Базовые цены на случай, если официальную страницу получить не удалось. */
+const BASELINE_PRICING = {
+  source: PRICING_URL,
+  models: {
+    'deepseek-flash': {
+      cacheHit: { peak: 0.006, offPeak: 0.003 },
+      cacheMiss: { peak: 0.3, offPeak: 0.15 },
+      output: { peak: 1.2, offPeak: 0.6 },
+    },
+    'deepseek-v4-pro': {
+      cacheHit: { peak: 0.044, offPeak: 0.022 },
+      cacheMiss: { peak: 1.32, offPeak: 0.66 },
+      output: { peak: 3.96, offPeak: 1.98 },
+    },
+  },
+  peakWindowsUtc: DEFAULT_PEAK_WINDOWS,
+  peakWeekdays: DEFAULT_PEAK_WEEKDAYS,
+}
+
+/** Базовый курс доллара ЦБ на случай недоступности cbr.ru. */
+const BASELINE_RATE = {
+  usdRub: 83.3603,
+  date: '16.12.2026',
+  source: RATE_URL,
+}
+
+/** Только чтение журналов; транспорт — веб-сервер Harness. */
+export const inject = ['sessionQuery', 'webServer']
+
+function pad(value) {
+  return value < 10 ? '0' + value : String(value)
+}
+
+function dayKey(time) {
+  const date = new Date(typeof time === 'number' && Number.isFinite(time) ? time : Date.now())
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+}
+
+/** Границы локальных суток для быстрой проверки «событие за сегодня». */
+function localDayBounds(time) {
+  const start = new Date(time)
+  start.setHours(0, 0, 0, 0)
+  const end = new Date(start.getTime())
+  end.setDate(end.getDate() + 1)
+  return { start: start.getTime(), end: end.getTime() }
+}
+
+function toCount(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+}
+
+function emptyTokens() {
+  return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+}
+
+function emptyTotals() {
+  return {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 0,
+    toolCalls: 0,
+    models: {},
+  }
+}
+
+function addTokens(target, tokens) {
+  target.input += tokens.input
+  target.cacheRead += tokens.cacheRead
+  target.cacheWrite += tokens.cacheWrite
+  target.output += tokens.output
+}
+
+function hasTokens(tokens) {
+  return !!(tokens && (tokens.input || tokens.cacheRead || tokens.cacheWrite || tokens.output))
+}
+
+function addModelUsage(groups, model, rateKey, tokens) {
+  if (!hasTokens(tokens)) return
+  let byRate = groups[model]
+  if (!byRate) byRate = groups[model] = { peak: emptyTokens(), offPeak: emptyTokens() }
+  const target = byRate[rateKey] || byRate.offPeak
+  target.input += tokens.input
+  target.cacheRead += tokens.cacheRead
+  target.cacheWrite += tokens.cacheWrite
+  target.output += tokens.output
+}
+
+function isPeakTime(time, pricing) {
+  const date = new Date(time)
+  const weekdays = Array.isArray(pricing.peakWeekdays) ? pricing.peakWeekdays : DEFAULT_PEAK_WEEKDAYS
+  if (weekdays.indexOf(date.getUTCDay()) === -1) return false
+  const minutes = date.getUTCHours() * 60 + date.getUTCMinutes()
+  const windows = Array.isArray(pricing.peakWindowsUtc) ? pricing.peakWindowsUtc : DEFAULT_PEAK_WINDOWS
+  for (const window of windows) {
+    if (!Array.isArray(window) || window.length < 2) continue
+    if (minutes >= window[0] && minutes < window[1]) return true
+  }
+  return false
+}
+
+/** Модель берётся из источника сообщения ассистента. */
+function eventModel(event) {
+  const message = event && event.data && event.data.message
+  const source = message && message.source
+  if (source && typeof source.model === 'string' && source.model.trim()) {
+    return source.model.trim().toLowerCase()
+  }
+  return 'unknown'
+}
+
+/** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
+function baseRow(header) {
+  const createdAt =
+    typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : 0
+  return {
+    id: header.id,
+    createdAt,
+    lastActiveAt: createdAt,
+    cwd: typeof header.cwd === 'string' ? header.cwd : null,
+    parentSession: header.parentSession || null,
+    origin: header.origin || null,
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 0,
+    toolCalls: 0,
+    models: {},
+    modelNames: [],
+    today: emptyTotals(),
+    error: null,
+  }
+}
+
+function foldSession(header, events, context) {
+  const row = baseRow(header)
+  const today = row.today
+  const seenModels = new Set()
+  const list = Array.isArray(events) ? events : []
+  for (let index = 0; index < list.length; index += 1) {
+    const event = list[index]
+    if (!event || typeof event.type !== 'string') continue
+    const time =
+      typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : row.lastActiveAt
+    if (time > row.lastActiveAt) row.lastActiveAt = time
+    const isToday = time >= context.todayStart && time < context.todayEnd
+
+    if (event.type === 'tool/call') {
+      row.toolCalls += 1
+      if (isToday) today.toolCalls += 1
+      continue
+    }
+    if (event.type !== 'assistant/message') continue
+
+    row.requests += 1
+    if (isToday) today.requests += 1
+
+    const model = eventModel(event)
+    if (model !== 'unknown' && !seenModels.has(model)) {
+      seenModels.add(model)
+      row.modelNames.push(model)
+    }
+
+    const data = event.data || null
+    const usage = data && data.usage ? data.usage : null
+    if (!usage) continue
+    const tokens = {
+      input: toCount(usage.inputTokens),
+      cacheRead: toCount(usage.cacheReadTokens),
+      cacheWrite: toCount(usage.cacheWriteTokens),
+      output: toCount(usage.outputTokens),
+    }
+    if (!hasTokens(tokens)) continue
+
+    addTokens(row, tokens)
+    const rateKey = isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
+    addModelUsage(row.models, model, rateKey, tokens)
+    if (isToday) {
+      addTokens(today, tokens)
+      addModelUsage(today.models, model, rateKey, tokens)
+    }
+  }
+  return row
+}
+
+function blankRow(header, message) {
+  return Object.assign(baseRow(header), { error: message })
+}
+
+function errorText(error) {
+  if (!error) return 'неизвестная ошибка'
+  if (typeof error === 'string') return error
+  if (typeof error.message === 'string' && error.message) return error.message
+  return String(error)
+}
+
+/**
+ * Ограниченный параллелизм: читаем не больше `limit` журналов одновременно,
+ * но порядок результатов сохраняем.
+ */
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length)
+  let cursor = 0
+
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(items[index], index)
+    }
+  }
+
+  const workers = []
+  const size = Math.min(limit, items.length)
+  for (let index = 0; index < size; index += 1) workers.push(run())
+  await Promise.all(workers)
+  return results
+}
+
+function parseDecimal(raw) {
+  const cleaned = String(raw || '').replace(/[^0-9.,]/g, '')
+  if (!cleaned) return null
+  const normalized = cleaned.indexOf('.') >= 0 ? cleaned.replace(/,/g, '') : cleaned.replace(',', '.')
+  const value = Number(normalized)
+  return Number.isFinite(value) ? value : null
+}
+
+function cleanCell(value) {
+  return String(value || '')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\*+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+function cleanModelName(value) {
+  return cleanCell(value)
+    .replace(/\(\d+\)$/, '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+}
+
+/** Разбирает Markdown-таблицу официальной страницы цен DeepSeek. */
+function parsePricingMarkdown(text) {
+  const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)
+  const rows = []
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed.length > 1 && trimmed.startsWith('|') && trimmed.endsWith('|')) {
+      rows.push(
+        trimmed
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim()),
+      )
+    }
+  }
+
+  let modelIndexes = []
+  let modelNames = []
+  for (const cells of rows) {
+    if (cleanCell(cells[0]).toUpperCase() !== 'MODEL') continue
+    for (let index = 0; index < cells.length; index += 1) {
+      const name = cleanModelName(cells[index])
+      if (name && name.toUpperCase() !== 'MODEL' && /^[a-z0-9][a-z0-9._-]*$/.test(name)) {
+        modelIndexes.push(index)
+        modelNames.push(name)
+      }
+    }
+    if (modelNames.length) break
+  }
+  if (!modelNames.length) throw new Error('в ответе нет таблицы моделей')
+
+  const models = {}
+  for (const name of modelNames) {
+    models[name] = {
+      cacheHit: { peak: null, offPeak: null },
+      cacheMiss: { peak: null, offPeak: null },
+      output: { peak: null, offPeak: null },
+    }
+  }
+
+  for (const cells of rows) {
+    if (!/^PRICING/i.test(cleanCell(cells[0]))) continue
+    const joined = cells.join(' ')
+    let kind = null
+    if (/INPUT TOKENS/i.test(joined) && /CACHE HIT/i.test(joined)) kind = 'cacheHit'
+    else if (/INPUT TOKENS/i.test(joined) && /CACHE MISS/i.test(joined)) kind = 'cacheMiss'
+    else if (/OUTPUT TOKENS/i.test(joined)) kind = 'output'
+    if (!kind) continue
+
+    const rateCell = cells.find((cell) => /^(OFF[- ]?PEAK|PEAK)$/i.test(cleanCell(cell)))
+    if (!rateCell) continue
+    const rate = /^OFF/i.test(cleanCell(rateCell)) ? 'offPeak' : 'peak'
+
+    for (let modelIndex = 0; modelIndex < modelNames.length; modelIndex += 1) {
+      const value = parseDecimal(cells[modelIndexes[modelIndex]])
+      if (value == null) continue
+      models[modelNames[modelIndex]][kind][rate] = value
+    }
+  }
+
+  for (const name of modelNames) {
+    for (const kind of ['cacheHit', 'cacheMiss', 'output']) {
+      for (const rate of ['peak', 'offPeak']) {
+        if (models[name][kind][rate] == null) {
+          throw new Error('не хватает цены ' + kind + '/' + rate + ' для модели ' + name)
+        }
+      }
+    }
+  }
+
+  const flat = String(text || '').replace(/\s+/g, ' ')
+  let peakWindowsUtc = DEFAULT_PEAK_WINDOWS
+  const windowText = /Peak hours are\s+(.+?)\s+UTC/i.exec(flat)
+  if (windowText) {
+    const found = []
+    const pattern = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/g
+    let match
+    while ((match = pattern.exec(windowText[1]))) {
+      const start = Number(match[1]) * 60 + Number(match[2])
+      const end = Number(match[3]) * 60 + Number(match[4])
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start) found.push([start, end])
+    }
+    if (found.length) peakWindowsUtc = found
+  }
+
+  const peakWeekdays = /Monday\s+(?:through|to)\s+Friday/i.test(flat)
+    ? [1, 2, 3, 4, 5]
+    : DEFAULT_PEAK_WEEKDAYS
+
+  return { models, peakWindowsUtc, peakWeekdays }
+}
+
+/** Разбирает XML ЦБ РФ (windows-1251); нужны только ASCII-поля USD. */
+function parseCbrXml(text) {
+  const source = String(text || '')
+  const dateMatch = /<ValCurs[^>]*\bDate="([^"]+)"/i.exec(source)
+  const blocks = source.split(/<Valute\b/i).slice(1)
+  const usd = blocks.find((block) => /<CharCode>\s*USD\s*<\/CharCode>/i.test(block))
+  if (!usd) throw new Error('курс USD не найден в ответе ЦБ')
+  const nominalMatch = /<Nominal>\s*([0-9]+)\s*<\/Nominal>/i.exec(usd)
+  const valueMatch = /<Value>\s*([0-9.,]+)\s*<\/Value>/i.exec(usd)
+  const nominal = nominalMatch ? Number(nominalMatch[1]) : 1
+  const value = valueMatch ? parseDecimal(valueMatch[1]) : null
+  if (value == null || !(nominal > 0)) throw new Error('не удалось разобрать курс USD')
+  return {
+    usdRub: value / nominal,
+    date: dateMatch ? dateMatch[1] : '',
+    source: RATE_URL,
+  }
+}
+
+async function fetchBytes(url) {
+  if (typeof fetch !== 'function') throw new Error('fetch недоступен')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, {
+      headers: {
+        accept: 'text/plain, application/xml, */*',
+        'user-agent': 'DSH-expenses-panel/1.0',
+      },
+      signal: controller.signal,
+    })
+    if (!response.ok) throw new Error('HTTP ' + response.status)
+    return Buffer.from(await response.arrayBuffer())
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export function apply(ctx) {
+  /** id -> { row, live }: законченный журнал читается один раз. */
+  const cache = new Map()
+  let cacheDay = null
+  let cacheRule = null
+  /** Одна общая выборка для одновременных запросов. */
+  let shared = null
+
+  let pricingState = {
+    data: BASELINE_PRICING,
+    fetchedAt: 0,
+    live: false,
+    error: null,
+    retryAt: 0,
+  }
+  let rateState = {
+    data: BASELINE_RATE,
+    fetchedAt: 0,
+    live: false,
+    error: null,
+    retryAt: 0,
+  }
+  let pricingPromise = null
+  let ratePromise = null
+
+  function loadPricing(force) {
+    if (!force && Date.now() < pricingState.retryAt) return Promise.resolve(pricingState)
+    if (!force && pricingState.fetchedAt > 0 && Date.now() - pricingState.fetchedAt < PRICING_TTL_MS) {
+      return Promise.resolve(pricingState)
+    }
+    if (pricingPromise) return pricingPromise
+    const run = (async () => {
+      try {
+        const bytes = await fetchBytes(PRICING_URL)
+        const parsed = parsePricingMarkdown(bytes.toString('utf8'))
+        pricingState = {
+          data: Object.assign({}, parsed, { source: PRICING_URL }),
+          fetchedAt: Date.now(),
+          live: true,
+          error: null,
+          retryAt: 0,
+        }
+      } catch (error) {
+        const message = errorText(error)
+        pricingState = {
+          data: pricingState.data,
+          fetchedAt: pricingState.fetchedAt,
+          live: pricingState.live,
+          error: message,
+          retryAt: Date.now() + ERROR_COOLDOWN_MS,
+        }
+        ctx.logger?.warn?.('expenses-panel: не удалось получить тарифы DeepSeek: %s', message)
+      }
+      return pricingState
+    })()
+    pricingPromise = run
+    run
+      .finally(() => {
+        if (pricingPromise === run) pricingPromise = null
+      })
+      .catch(() => {})
+    return run
+  }
+
+  function loadRate(force) {
+    if (!force && Date.now() < rateState.retryAt) return Promise.resolve(rateState)
+    if (!force && rateState.fetchedAt > 0 && Date.now() - rateState.fetchedAt < RATE_TTL_MS) {
+      return Promise.resolve(rateState)
+    }
+    if (ratePromise) return ratePromise
+    const run = (async () => {
+      try {
+        const bytes = await fetchBytes(RATE_URL)
+        const parsed = parseCbrXml(bytes.toString('latin1'))
+        rateState = {
+          data: parsed,
+          fetchedAt: Date.now(),
+          live: true,
+          error: null,
+          retryAt: 0,
+        }
+      } catch (error) {
+        const message = errorText(error)
+        rateState = {
+          data: rateState.data,
+          fetchedAt: rateState.fetchedAt,
+          live: rateState.live,
+          error: message,
+          retryAt: Date.now() + ERROR_COOLDOWN_MS,
+        }
+        ctx.logger?.warn?.('expenses-panel: не удалось получить курс ЦБ: %s', message)
+      }
+      return rateState
+    })()
+    ratePromise = run
+    run
+      .finally(() => {
+        if (ratePromise === run) ratePromise = null
+      })
+      .catch(() => {})
+    return run
+  }
+
+  async function ensureRates(force) {
+    await Promise.all([loadPricing(force), loadRate(force)])
+  }
+
+  function pricingPayload() {
+    return {
+      source: pricingState.data.source,
+      fetchedAt: pricingState.fetchedAt || null,
+      live: pricingState.live,
+      error: pricingState.error,
+      models: pricingState.data.models,
+      peakWindowsUtc: pricingState.data.peakWindowsUtc,
+      peakWeekdays: pricingState.data.peakWeekdays,
+    }
+  }
+
+  function ratePayload() {
+    return {
+      usdRub: rateState.data.usdRub,
+      date: rateState.data.date,
+      source: rateState.data.source,
+      fetchedAt: rateState.fetchedAt || null,
+      live: rateState.live,
+      error: rateState.error,
+    }
+  }
+
+  async function readTitles(sessionIds) {
+    const titles = new Map()
+    if (!sessionIds.length) return titles
+    if (typeof ctx.sessionQuery.readTitleSnapshots !== 'function') return titles
+    try {
+      const results = await ctx.sessionQuery.readTitleSnapshots(sessionIds)
+      if (!Array.isArray(results)) return titles
+      for (const item of results) {
+        if (!item || item.status !== 'fulfilled') continue
+        const observation = item.value
+        if (observation && observation.title && typeof observation.title.title === 'string') {
+          titles.set(item.sessionId, observation.title.title)
+        }
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('expenses-panel: не удалось прочитать заголовки сессий: %s', errorText(error))
+    }
+    return titles
+  }
+
+  async function collect(force) {
+    const raw = await ctx.sessionQuery.listSessions()
+    const records = []
+    if (Array.isArray(raw)) {
+      for (const record of raw) {
+        const header = record && record.header
+        if (header && typeof header.id === 'string' && header.id) records.push(record)
+      }
+    }
+
+    const now = Date.now()
+    const todayKey = dayKey(now)
+    const bounds = localDayBounds(now)
+    const pricing = pricingState.data
+    const ruleSignature = JSON.stringify([pricing.peakWindowsUtc, pricing.peakWeekdays])
+    if (cacheDay !== todayKey || cacheRule !== ruleSignature) {
+      cache.clear()
+      cacheDay = todayKey
+      cacheRule = ruleSignature
+    }
+    const context = {
+      todayStart: bounds.start,
+      todayEnd: bounds.end,
+      pricing,
+    }
+
+    const ids = records.map((record) => record.header.id)
+    const titles = await readTitles(ids)
+    const seen = new Set(ids)
+
+    const sessions = await mapLimit(records, READ_CONCURRENCY, async (record) => {
+      const header = record.header
+      const id = header.id
+      const title = titles.get(id) || null
+      const live = record.live === true
+      const cached = cache.get(id)
+
+      if (!force && cached && !live && !cached.live) {
+        return Object.assign({}, cached.row, { title })
+      }
+
+      try {
+        const snapshot = await ctx.sessionQuery.readSession(id)
+        const session = snapshot && snapshot.session ? snapshot.session : header
+        const row = foldSession(session, snapshot ? snapshot.events : null, context)
+        cache.set(id, { row, live })
+        return Object.assign({}, row, { title })
+      } catch (error) {
+        const message = errorText(error)
+        ctx.logger?.warn?.('expenses-panel: не удалось прочитать сессию %s: %s', id, message)
+        return Object.assign(blankRow(header, message), { title })
+      }
+    })
+
+    for (const id of cache.keys()) {
+      if (!seen.has(id)) cache.delete(id)
+    }
+
+    return {
+      generatedAt: now,
+      today: todayKey,
+      sessions,
+      pricing: pricingPayload(),
+      rate: ratePayload(),
+    }
+  }
+
+  function requestCollection(force) {
+    if (!force && shared) return shared
+    const run = collect(force).finally(() => {
+      if (shared === run) shared = null
+    })
+    shared = run
+    return run
+  }
+
+  const disposeRoute = ctx.webServer.register({
+    kind: 'exact',
+    path: ROUTE_PATH,
+    async handler(req, res) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        const body = '{"error":"метод не поддерживается"}'
+        res.writeHead(405, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': Buffer.byteLength(body),
+          allow: 'GET, HEAD',
+        })
+        res.end(body)
+        return
+      }
+      let refresh = false
+      let refreshRates = false
+      try {
+        const url = new URL(req.url || ROUTE_PATH, 'http://localhost')
+        refresh = url.searchParams.get('refresh') === '1'
+        refreshRates = url.searchParams.get('rates') === '1'
+      } catch (error) {
+        refresh = false
+        refreshRates = false
+      }
+      try {
+        await ensureRates(refreshRates)
+        const payload = await requestCollection(refresh)
+        const body = JSON.stringify(payload)
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': Buffer.byteLength(body),
+          'cache-control': 'no-store',
+        })
+        res.end(body)
+      } catch (error) {
+        const body = JSON.stringify({ error: errorText(error) })
+        res.writeHead(500, {
+          'content-type': 'application/json; charset=utf-8',
+          'content-length': Buffer.byteLength(body),
+          'cache-control': 'no-store',
+        })
+        res.end(body)
+      }
+    },
+  })
+
+  ctx.effect(() => disposeRoute)
+}

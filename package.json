@@ -1,0 +1,35 @@
+{
+  "name": "@local/expenses-panel",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Панель «Расходы» для веб-интерфейса DeepSeek Harness: токены, запросы к модели и вызовы инструментов по всем сессиям; модель и время запроса учитываются в цене. Тарифы берутся с официального сайта DeepSeek, стоимость пересчитывается в рубли по курсу ЦБ РФ.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/TigerLD/dsh-expenses-panel.git"
+  },
+  "homepage": "https://github.com/TigerLD/dsh-expenses-panel#readme",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

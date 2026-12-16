@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-label="Расходы">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#2f6fed"/>
+  <path d="M18 24h24a2 2 0 0 1 2 2v18a2 2 0 0 1-2 2H20a4 4 0 0 1-4-4V24z" fill="#ffffff" opacity="0.92"/>
+  <path d="M16 22a4 4 0 0 1 4-4h20v6H20a2 2 0 0 0-2 2v-2z" fill="#cfe0ff"/>
+  <circle cx="36" cy="35" r="4.5" fill="#2f6fed"/>
+  <path d="M36 32.5v5M34 34h4" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/>
+</svg>

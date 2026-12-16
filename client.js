@@ -1,0 +1,969 @@
+/**
+ * Браузерная часть панели «Расходы».
+ *
+ * Регистрирует две точки:
+ *   - `sidebar.panellist` — иконку раздела в левой панели;
+ *   - `main` (ключ `expenses-panel`) — страницу, которую она открывает.
+ *
+ * Серверная часть отдаёт сессии, разбитые по моделям и периодам (пик / непик),
+ * а также тарифы DeepSeek и курс ЦБ. Интерфейс пересчитывает примерную
+ * стоимость в рублях и показывает, из каких тарифов она получена.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/expenses-panel',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+
+    const NAMESPACE = 'expenses-panel'
+    const PANEL_KEY = 'expenses-panel'
+    const DATA_URL = '/expenses-panel/data'
+    const NUMBER_LOCALE = 'ru-RU'
+
+    /**
+     * Интерфейс панели всегда русский: один и тот же словарь регистрируется
+     * для всех локалей, а числа и даты везде форматируются по ru-RU.
+     */
+    const TEXT = {
+      nav: 'Расходы',
+      title: 'Расходы',
+      subtitle: 'Токены, запросы к модели и вызовы инструментов по всем сессиям',
+      refresh: 'Обновить',
+      refreshRates: 'Запросить курс и цены',
+      ratesButtonTitle: 'Заново получить тарифы DeepSeek и курс доллара ЦБ РФ',
+      ratesHint: 'Тарифы DeepSeek и курс ЦБ подтягиваются автоматически; кнопка запрашивает их заново.',
+      loading: 'Считаем сессии…',
+      refreshing: 'Обновляем…',
+      loadError: 'Не удалось загрузить отчёт по расходам.',
+      networkError: 'Не удалось связаться с сервером.',
+      badPayload: 'Сервер вернул неожиданный ответ.',
+      httpError: 'Ошибка сервера (HTTP {status}).',
+      retry: 'Повторить',
+      today: 'Сегодня',
+      allTime: 'За всё время',
+      metricInput: 'Входные токены',
+      metricOutput: 'Выходные токены',
+      metricRequests: 'Запросы к модели',
+      metricTools: 'Вызовы инструментов',
+      metricCost: 'Примерная стоимость',
+      colSession: 'Сессия',
+      colDate: 'Дата',
+      colInput: 'Вход',
+      colOutput: 'Выход',
+      colRequests: 'Запросы',
+      colTools: 'Инструменты',
+      colCost: 'Стоимость',
+      empty: 'Сессий пока нет.',
+      unreadable: 'лог не читается',
+      subagent: 'подагент',
+      unknownModel: 'модель неизвестна',
+      generated: 'Обновлено',
+      createdLabel: 'Создана:',
+      panelError: 'Не удалось отобразить панель расходов.',
+      partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
+      missingPrices: 'Стоимость неполная: нет цены для моделей {models} (отмечено *).',
+      inputBreakdown: 'Без кэша: {miss}; из кэша: {hit}; запись в кэш: {write}',
+      colInputTitle: 'Входные токены: без кэша, из кэша и запись в кэш',
+      costNote: 'Оценка: токены × тариф DeepSeek × курс ЦБ; вход с кэшем и без кэша считается по разным ценам.',
+      rateLine: 'Курс ЦБ: {rate} ₽/$',
+      rateLineDated: 'Курс ЦБ: {rate} ₽/$ на {date}',
+      rateUnavailable: 'Курс ЦБ: нет данных',
+      baseline: 'базовый',
+      pricesLineUpdated: 'Тарифы DeepSeek: обновлены {when}',
+      pricesLineBuiltin: 'Тарифы DeepSeek: встроенные',
+      pricesLineStale: 'Тарифы DeepSeek: последние полученные ({when})',
+      ratesFailed: 'Не удалось обновить {what} — используются последние данные.',
+      ratesBuiltinFallback: 'Не удалось получить {what} — используются встроенные значения.',
+      pricingWord: 'тарифы DeepSeek',
+      rateWord: 'курс ЦБ',
+      tariffs: 'Тарифы DeepSeek (за 1 млн токенов, $)',
+      colModel: 'Модель',
+      colCacheHit: 'Вход (кэш)',
+      colCacheMiss: 'Вход (без кэша)',
+      colOutputPrice: 'Выход',
+      peak: 'пик',
+      offPeak: 'непик',
+      peakRule: 'Пик: {windows} UTC ({local} по местному времени) {days}; в остальное время — непик. Праздники КНР не учитываются.',
+      weekdays: 'по будням',
+      selectedDays: 'в указанные дни',
+      daily: 'ежедневно',
+    }
+
+    /** Последний успешный ответ сервера: переживает переключение разделов. */
+    let lastPayload = null
+    /** Функция перевода из сервиса локалей; при отсутствии берётся TEXT. */
+    let boundTranslate = null
+
+    function text(key, params) {
+      let value = null
+      if (boundTranslate) {
+        try {
+          const translated = params === undefined ? boundTranslate(key) : boundTranslate(key, params)
+          if (typeof translated === 'string' && translated && translated !== key) value = translated
+        } catch (error) {
+          /* при ошибке сервиса остаёмся на встроенном словаре */
+        }
+      }
+      if (value == null) {
+        const fallback = TEXT[key]
+        value = fallback != null ? fallback : key
+      }
+      if (params && typeof value === 'string') {
+        for (const name of Object.keys(params)) {
+          value = value.split('{' + name + '}').join(String(params[name]))
+        }
+      }
+      return value
+    }
+
+    function count(value) {
+      return typeof value === 'number' && Number.isFinite(value) ? value : 0
+    }
+
+    function pad(value) {
+      return value < 10 ? '0' + String(value) : String(value)
+    }
+
+    // Форматтеры Intl создаются один раз на вкладку: они дорогие при создании.
+    let countFormatter = null
+    let dayFormatter = null
+    let clockFormatter = null
+    let usdFormatter = null
+    let rateFormatter = null
+    const rubFormatters = {}
+
+    function formatTokens(value) {
+      const number = count(value)
+      if (countFormatter === null) {
+        try {
+          countFormatter = new Intl.NumberFormat(NUMBER_LOCALE)
+        } catch (error) {
+          countFormatter = false
+        }
+      }
+      return countFormatter ? countFormatter.format(number) : String(number)
+    }
+
+    function formatRub(value) {
+      if (value == null || typeof value !== 'number' || !Number.isFinite(value)) return '—'
+      if (value === 0) return '0 ₽'
+      const absolute = Math.abs(value)
+      if (absolute < 0.0001) return '<0,0001 ₽'
+      const digits = absolute < 0.01 ? 4 : absolute < 1 ? 3 : absolute < 1000 ? 2 : 0
+      try {
+        let formatter = rubFormatters[digits]
+        if (!formatter) {
+          formatter = new Intl.NumberFormat(NUMBER_LOCALE, {
+            minimumFractionDigits: digits,
+            maximumFractionDigits: digits,
+          })
+          rubFormatters[digits] = formatter
+        }
+        return formatter.format(value) + ' ₽'
+      } catch (error) {
+        return value.toFixed(digits).replace('.', ',') + ' ₽'
+      }
+    }
+
+    function formatUsdRate(value) {
+      const number = count(value)
+      try {
+        if (usdFormatter === null) {
+          usdFormatter = new Intl.NumberFormat(NUMBER_LOCALE, { maximumFractionDigits: 4 })
+        }
+        return '$' + usdFormatter.format(number)
+      } catch (error) {
+        return '$' + String(number)
+      }
+    }
+
+    function formatCbrRate(value) {
+      const number = count(value)
+      try {
+        if (rateFormatter === null) {
+          rateFormatter = new Intl.NumberFormat(NUMBER_LOCALE, {
+            minimumFractionDigits: 4,
+            maximumFractionDigits: 4,
+          })
+        }
+        return rateFormatter.format(number)
+      } catch (error) {
+        return number.toFixed(4).replace('.', ',')
+      }
+    }
+
+    function formatDay(time) {
+      const date = new Date(count(time))
+      if (Number.isNaN(date.getTime())) return '—'
+      try {
+        if (dayFormatter === null) {
+          dayFormatter = new Intl.DateTimeFormat(NUMBER_LOCALE, {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          })
+        }
+        return dayFormatter.format(date)
+      } catch (error) {
+        return date.toISOString().slice(0, 10)
+      }
+    }
+
+    function formatClock(time) {
+      const date = new Date(count(time))
+      if (Number.isNaN(date.getTime())) return ''
+      try {
+        if (clockFormatter === null) {
+          clockFormatter = new Intl.DateTimeFormat(NUMBER_LOCALE, {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        }
+        return clockFormatter.format(date)
+      } catch (error) {
+        return ''
+      }
+    }
+
+    function baseName(path) {
+      if (typeof path !== 'string' || !path) return ''
+      const parts = path.split(/[\\/]+/).filter(Boolean)
+      return parts.length ? parts[parts.length - 1] : path
+    }
+
+    function sessionTitle(row) {
+      if (row && typeof row.title === 'string' && row.title.trim()) return row.title.trim()
+      if (row && typeof row.id === 'string' && row.id) return row.id.slice(0, 8)
+      return '—'
+    }
+
+    function sessionMeta(row) {
+      const parts = []
+      const folder = baseName(row && row.cwd)
+      if (folder) parts.push(folder)
+      const names = row && Array.isArray(row.modelNames) ? row.modelNames : []
+      if (names.length) {
+        parts.push(
+          names
+            .map((name) => (name === 'unknown' ? text('unknownModel') : name))
+            .join(', '),
+        )
+      }
+      if (row && row.origin === 'subagent') parts.push(text('subagent'))
+      if (row && row.error) parts.push(text('unreadable'))
+      return parts.join(' · ')
+    }
+
+    function emptyTokens() {
+      return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+    }
+
+    function emptyTotals() {
+      return {
+        input: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        output: 0,
+        requests: 0,
+        toolCalls: 0,
+        models: {},
+      }
+    }
+
+    function hasTokens(tokens) {
+      return !!(tokens && (tokens.input || tokens.cacheRead || tokens.cacheWrite || tokens.output))
+    }
+
+    function totalInputTokens(totals) {
+      return count(totals.input) + count(totals.cacheRead) + count(totals.cacheWrite)
+    }
+
+    function mergeModelUsage(target, source) {
+      if (!source) return
+      for (const model of Object.keys(source)) {
+        const groups = source[model]
+        if (!groups) continue
+        let entry = target[model]
+        if (!entry) entry = target[model] = { peak: emptyTokens(), offPeak: emptyTokens() }
+        for (const rateKey of ['peak', 'offPeak']) {
+          const tokens = groups[rateKey]
+          if (!tokens) continue
+          const slot = entry[rateKey]
+          slot.input += count(tokens.input)
+          slot.cacheRead += count(tokens.cacheRead)
+          slot.cacheWrite += count(tokens.cacheWrite)
+          slot.output += count(tokens.output)
+        }
+      }
+    }
+
+    function aggregateRows(rows, pick) {
+      const total = emptyTotals()
+      for (let index = 0; index < rows.length; index += 1) {
+        const source = pick(rows[index])
+        if (!source) continue
+        total.input += count(source.input)
+        total.cacheRead += count(source.cacheRead)
+        total.cacheWrite += count(source.cacheWrite)
+        total.output += count(source.output)
+        total.requests += count(source.requests)
+        total.toolCalls += count(source.toolCalls)
+        mergeModelUsage(total.models, source.models)
+      }
+      return total
+    }
+
+    function findModelPricing(modelName, models) {
+      if (!models) return null
+      const raw = String(modelName || '').trim().toLowerCase()
+      if (!raw) return null
+      if (models[raw]) return models[raw]
+      const short = raw.indexOf('/') >= 0 ? raw.slice(raw.lastIndexOf('/') + 1) : raw
+      if (models[short]) return models[short]
+      const keys = Object.keys(models)
+      if (short.indexOf('deepseek') === 0) {
+        const needle =
+          short.indexOf('flash') >= 0 ? 'flash' : short.indexOf('pro') >= 0 ? 'pro' : null
+        if (!needle) return null
+        const key = keys.find((item) => item.indexOf(needle) >= 0)
+        if (key) return models[key]
+      }
+      return null
+    }
+
+    function costOfUsage(groups, pricing, usdRub) {
+      const result = { rub: 0, missing: [] }
+      if (!groups) return result
+      const priceModels = pricing && pricing.models ? pricing.models : {}
+      const rate = count(usdRub)
+      for (const model of Object.keys(groups)) {
+        const byRate = groups[model]
+        if (!byRate) continue
+        if (!hasTokens(byRate.peak) && !hasTokens(byRate.offPeak)) continue
+        const price = findModelPricing(model, priceModels)
+        if (!price) {
+          result.missing.push(model)
+          continue
+        }
+        let usd = 0
+        for (const rateKey of ['peak', 'offPeak']) {
+          const tokens = byRate[rateKey]
+          if (!tokens) continue
+          usd += (count(tokens.input) * count(price.cacheMiss && price.cacheMiss[rateKey])) / 1000000
+          usd += (count(tokens.cacheRead) * count(price.cacheHit && price.cacheHit[rateKey])) / 1000000
+          usd += (count(tokens.cacheWrite) * count(price.cacheMiss && price.cacheMiss[rateKey])) / 1000000
+          usd += (count(tokens.output) * count(price.output && price.output[rateKey])) / 1000000
+        }
+        result.rub += usd * rate
+      }
+      return result
+    }
+
+    function collectMissingModels(rows, pricing) {
+      const priceModels = pricing && pricing.models ? pricing.models : {}
+      const missing = new Set()
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index]
+        if (!row || row.error) continue
+        const groups = row.models || {}
+        for (const model of Object.keys(groups)) {
+          const byRate = groups[model]
+          if (!byRate) continue
+          if (!hasTokens(byRate.peak) && !hasTokens(byRate.offPeak)) continue
+          if (!findModelPricing(model, priceModels)) missing.add(model)
+        }
+      }
+      return Array.from(missing)
+    }
+
+    function formatEstimate(cost) {
+      if (!cost) return '—'
+      if (cost.missing && cost.missing.length) {
+        if (!(cost.rub > 0)) return '—*'
+        return formatRub(cost.rub) + '*'
+      }
+      return formatRub(cost.rub)
+    }
+
+    function fetchErrorMessage(error) {
+      const message = error && typeof error.message === 'string' ? error.message : ''
+      if (message.indexOf('HTTP ') === 0) {
+        return text('httpError', { status: message.slice(5) })
+      }
+      if (message === 'bad-payload') return text('badPayload')
+      return text('networkError')
+    }
+
+    function useStats() {
+      const [request, setRequest] = React.useState({ id: 0, logs: false, rates: false })
+      const [state, setState] = React.useState(() =>
+        lastPayload
+          ? { status: 'ready', data: lastPayload, error: null }
+          : { status: 'loading', data: null, error: null },
+      )
+
+      React.useEffect(() => {
+        let alive = true
+        let controller = null
+        if (typeof AbortController === 'function') controller = new AbortController()
+
+        setState((previous) => ({
+          status: previous.data ? 'refreshing' : 'loading',
+          data: previous.data,
+          error: null,
+        }))
+
+        const params = []
+        if (request.logs) params.push('refresh=1')
+        if (request.rates) params.push('rates=1')
+        const url = DATA_URL + (params.length ? '?' + params.join('&') : '')
+        fetch(url, {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+          signal: controller ? controller.signal : undefined,
+        })
+          .then((response) => {
+            if (!response.ok) throw new Error('HTTP ' + response.status)
+            return response.json()
+          })
+          .then((data) => {
+            if (!alive) return
+            if (!data || typeof data !== 'object' || Array.isArray(data.sessions) === false) {
+              throw new Error('bad-payload')
+            }
+            lastPayload = data
+            setState({ status: 'ready', data, error: null })
+          })
+          .catch((error) => {
+            if (!alive) return
+            if (error && error.name === 'AbortError') return
+            setState((previous) => ({
+              status: 'error',
+              data: previous.data,
+              error: fetchErrorMessage(error),
+            }))
+          })
+
+        return () => {
+          alive = false
+          if (controller) controller.abort()
+        }
+      }, [request.id])
+
+      const refreshLogs = React.useCallback(() => {
+        setRequest((previous) => ({ id: previous.id + 1, logs: true, rates: false }))
+      }, [])
+
+      const refreshRates = React.useCallback(() => {
+        setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: true }))
+      }, [])
+
+      return { state, refreshLogs, refreshRates }
+    }
+
+    function Metric(props) {
+      return h('div', { className: 'dxp-metric' },
+        h('span', { className: 'dxp-metric-label', title: props.label }, props.label),
+        h('span', { className: 'dxp-metric-value', title: props.valueTitle }, props.value),
+      )
+    }
+
+    function SummaryCard(props) {
+      const totals = props.totals
+      const cost = costOfUsage(totals.models, props.pricing, props.usdRub)
+      return h('section', { className: 'dxp-card' },
+        h('h2', { className: 'dxp-card-title' }, props.title),
+        h('div', { className: 'dxp-metrics' },
+          h(Metric, {
+            label: text('metricInput'),
+            value: formatTokens(totalInputTokens(totals)),
+            valueTitle: text('inputBreakdown', {
+              miss: formatTokens(totals.input),
+              hit: formatTokens(totals.cacheRead),
+              write: formatTokens(totals.cacheWrite),
+            }),
+          }),
+          h(Metric, { label: text('metricOutput'), value: formatTokens(totals.output) }),
+          h(Metric, { label: text('metricRequests'), value: formatTokens(totals.requests) }),
+          h(Metric, { label: text('metricTools'), value: formatTokens(totals.toolCalls) }),
+          h(Metric, {
+            label: text('metricCost'),
+            value: formatEstimate(cost),
+            valueTitle:
+              cost.missing && cost.missing.length
+                ? text('missingPrices', { models: cost.missing.join(', ') })
+                : undefined,
+          }),
+        ),
+      )
+    }
+
+    function SourceInfo(props) {
+      const pricing = props.pricing || {}
+      const rate = props.rate || {}
+      const usdRub = count(rate.usdRub)
+      let rateText = usdRub > 0 ? formatCbrRate(usdRub) : ''
+      if (rateText) {
+        rateText = rate.date
+          ? text('rateLineDated', { rate: rateText, date: rate.date })
+          : text('rateLine', { rate: rateText })
+        if (!rate.live) rateText += ' (' + text('baseline') + ')'
+      } else {
+        rateText = text('rateUnavailable')
+      }
+
+      let pricesText
+      if (pricing.fetchedAt) {
+        const when = formatDay(pricing.fetchedAt) + ', ' + formatClock(pricing.fetchedAt)
+        pricesText = text(pricing.live ? 'pricesLineUpdated' : 'pricesLineStale', { when })
+      } else {
+        pricesText = text('pricesLineBuiltin')
+      }
+
+      const failedParts = []
+      let builtin = false
+      if (pricing.error) {
+        failedParts.push(text('pricingWord'))
+        if (!pricing.fetchedAt) builtin = true
+      }
+      if (rate.error) {
+        failedParts.push(text('rateWord'))
+        if (!rate.fetchedAt) builtin = true
+      }
+      const failureText = failedParts.length
+        ? text(builtin ? 'ratesBuiltinFallback' : 'ratesFailed', {
+          what: failedParts.join(' и '),
+        })
+        : null
+      return h('div', { className: 'dxp-rates' },
+        h('div', { className: 'dxp-rates-line', 'aria-live': 'polite' },
+          h('span', null, rateText),
+          h('span', null, pricesText),
+        ),
+        failureText
+          ? h('div', { className: 'dxp-rates-error', role: 'status' }, failureText)
+          : null,
+        h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing)),
+        h('div', { className: 'dxp-rates-note' }, text('costNote')),
+      )
+    }
+
+    function formatUtcMinutes(minutes) {
+      const total = Math.max(0, Math.round(count(minutes)))
+      return pad(Math.floor(total / 60) % 24) + ':' + pad(total % 60)
+    }
+
+    function formatLocalMinutes(minutes) {
+      const now = new Date()
+      const date = new Date(
+        Date.UTC(
+          now.getUTCFullYear(),
+          now.getUTCMonth(),
+          now.getUTCDate(),
+          0,
+          Math.round(count(minutes)),
+        ),
+      )
+      return formatClock(date.getTime())
+    }
+
+    function peakRuleText(pricing) {
+      const windows = pricing && Array.isArray(pricing.peakWindowsUtc) ? pricing.peakWindowsUtc : []
+      const textWindows = windows
+        .map((window) =>
+          Array.isArray(window) && window.length >= 2
+            ? formatUtcMinutes(window[0]) + '–' + formatUtcMinutes(window[1])
+            : '',
+        )
+        .filter(Boolean)
+        .join(' и ')
+      const localWindows = windows
+        .map((window) =>
+          Array.isArray(window) && window.length >= 2
+            ? formatLocalMinutes(window[0]) + '–' + formatLocalMinutes(window[1])
+            : '',
+        )
+        .filter(Boolean)
+        .join(' и ')
+      const days = pricing && Array.isArray(pricing.peakWeekdays) ? pricing.peakWeekdays : []
+      let daysLabel = text('selectedDays')
+      if (days.length === 7) daysLabel = text('daily')
+      else if (days.length === 5 && [1, 2, 3, 4, 5].every((day) => days.indexOf(day) >= 0)) {
+        daysLabel = text('weekdays')
+      }
+      return text('peakRule', {
+        windows: textWindows || '—',
+        local: localWindows || '—',
+        days: daysLabel,
+      })
+    }
+
+    function RateCell(props) {
+      return h('td', null,
+        h('span', { className: 'dxp-tariff-rate' }, text('peak') + ': ' + formatUsdRate(props.rates && props.rates.peak)),
+        h('span', { className: 'dxp-tariff-rate' }, text('offPeak') + ': ' + formatUsdRate(props.rates && props.rates.offPeak)),
+      )
+    }
+
+    function TariffDetails(props) {
+      const pricing = props.pricing
+      const models = pricing && pricing.models ? Object.keys(pricing.models) : []
+      if (!models.length) return null
+      return h('details', { className: 'dxp-tariffs' },
+        h('summary', { className: 'dxp-tariffs-summary' }, text('tariffs')),
+        h('div', { className: 'dxp-tariffs-body' },
+          h('table', { className: 'dxp-tariff-table' },
+            h('thead', null,
+              h('tr', null,
+                h('th', null, text('colModel')),
+                h('th', null, text('colCacheHit')),
+                h('th', null, text('colCacheMiss')),
+                h('th', null, text('colOutputPrice')),
+              ),
+            ),
+            h('tbody', null, models.map((model) => {
+              const price = pricing.models[model]
+              return h('tr', { key: model },
+                h('td', { className: 'dxp-tariff-model' }, model),
+                h(RateCell, { rates: price.cacheHit }),
+                h(RateCell, { rates: price.cacheMiss }),
+                h(RateCell, { rates: price.output }),
+              )
+            })),
+          ),
+          h('p', { className: 'dxp-tariff-note' }, peakRuleText(pricing)),
+        ),
+      )
+    }
+
+    const Row = React.memo(function Row(props) {
+      const row = props.row
+      const failed = Boolean(row.error)
+      const activeAt = count(row.lastActiveAt) || count(row.createdAt)
+      const cost = costOfUsage(row.models, props.pricing, props.usdRub)
+      const meta = sessionMeta(row)
+      const title = sessionTitle(row)
+      const number = (value) => (failed ? '—' : formatTokens(value))
+      const costTitle =
+        !failed && cost.missing && cost.missing.length
+          ? text('missingPrices', { models: cost.missing.join(', ') })
+          : undefined
+      return h('tr', { className: failed ? 'dxp-row-error' : undefined },
+        h('td', { className: 'dxp-cell-session' },
+          h('span', { className: 'dxp-session-name', title }, title),
+          meta
+            ? h('span', {
+              className: 'dxp-session-meta',
+              title: row.error || row.cwd || '',
+            }, meta)
+            : null,
+        ),
+        h('td', {
+          title: count(row.createdAt)
+            ? text('createdLabel') + ' ' + formatDay(row.createdAt)
+            : undefined,
+        },
+          h('span', { className: 'dxp-date' }, formatDay(activeAt)),
+          h('span', { className: 'dxp-date-time' }, formatClock(activeAt)),
+        ),
+        h('td', {
+          className: 'dxp-num',
+          title: failed
+            ? undefined
+            : text('inputBreakdown', {
+              miss: formatTokens(row.input),
+              hit: formatTokens(row.cacheRead),
+              write: formatTokens(row.cacheWrite),
+            }),
+        }, number(totalInputTokens(row))),
+        h('td', { className: 'dxp-num' }, number(row.output)),
+        h('td', { className: 'dxp-num' }, number(row.requests)),
+        h('td', { className: 'dxp-num' }, number(row.toolCalls)),
+        h('td', { className: 'dxp-num dxp-cost', title: costTitle }, failed ? '—' : formatEstimate(cost)),
+      )
+    })
+
+    const EMPTY_ROWS = []
+
+    function SpendPanel() {
+      const stats = useStats()
+      const data = stats.state.data
+      const rows = data && Array.isArray(data.sessions) ? data.sessions : EMPTY_ROWS
+      const pricing = data ? data.pricing : null
+      const rate = data ? data.rate : null
+      const usdRub = count(rate && rate.usdRub)
+
+      const allTotals = React.useMemo(() => aggregateRows(rows, (row) => row), [rows])
+      const todayTotals = React.useMemo(() => aggregateRows(rows, (row) => row.today), [rows])
+      const unreadable = React.useMemo(
+        () => rows.reduce((total, row) => total + (row && row.error ? 1 : 0), 0),
+        [rows],
+      )
+      const missingModels = React.useMemo(() => collectMissingModels(rows, pricing), [rows, pricing])
+      const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
+
+      const cards = data
+        ? h('div', { className: 'dxp-cards' },
+          h(SummaryCard, { key: 'today', title: text('today'), totals: todayTotals, pricing, usdRub }),
+          h(SummaryCard, { key: 'all', title: text('allTime'), totals: allTotals, pricing, usdRub }),
+        )
+        : null
+
+      const banner = stats.state.status === 'error'
+        ? h('div', { className: 'dxp-banner', role: 'alert' },
+          h('span', null, stats.state.error || text('loadError')),
+          h('button', { className: 'dxp-btn', type: 'button', onClick: stats.refreshLogs }, text('retry')),
+        )
+        : null
+
+      const missingNotice = missingModels.length
+        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' },
+          text('missingPrices', { models: missingModels.join(', ') }),
+        )
+        : null
+
+      const partial = unreadable > 0
+        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('partialError'))
+        : null
+
+      const table = rows.length
+        ? h('table', { className: 'dxp-table' },
+          h('thead', null,
+            h('tr', null,
+              h('th', null, text('colSession')),
+              h('th', null, text('colDate')),
+              h('th', { className: 'dxp-th-num', title: text('colInputTitle') }, text('colInput')),
+              h('th', { className: 'dxp-th-num' }, text('colOutput')),
+              h('th', { className: 'dxp-th-num' }, text('colRequests')),
+              h('th', { className: 'dxp-th-num' }, text('colTools')),
+              h('th', { className: 'dxp-th-num' }, text('colCost')),
+            ),
+          ),
+          h('tbody', null, rows.map((row) => h(Row, {
+            key: row.id,
+            row,
+            pricing,
+            usdRub,
+          }))),
+        )
+        : null
+
+      const empty = data && !rows.length && !busy
+        ? h('div', { className: 'dxp-notice' }, text('empty'))
+        : null
+
+      const loading = !data && stats.state.status !== 'error'
+        ? h('div', { className: 'dxp-notice', role: 'status' }, text('loading'))
+        : null
+
+      const generatedAt = data ? count(data.generatedAt) : 0
+      const footer = data && generatedAt > 0
+        ? h('div', { className: 'dxp-foot' },
+          h('span', null, text('generated') + ' ' + formatDay(generatedAt) + ', ' + formatClock(generatedAt)),
+        )
+        : null
+
+      return h('div', { className: 'dxp-root', 'aria-busy': busy ? 'true' : undefined },
+        h('header', { className: 'dxp-head' },
+          h('div', { className: 'dxp-heading' },
+            h('h1', { className: 'dxp-title' }, text('title')),
+            h('p', { className: 'dxp-sub' }, text('subtitle')),
+          ),
+          h('div', { className: 'dxp-head-side' },
+            h('div', { className: 'dxp-controls' },
+              h('button', {
+                className: 'dxp-btn',
+                type: 'button',
+                onClick: stats.refreshLogs,
+                disabled: busy,
+              }, text('refresh')),
+              h('button', {
+                className: 'dxp-btn',
+                type: 'button',
+                onClick: stats.refreshRates,
+                disabled: busy,
+                title: text('ratesButtonTitle'),
+              }, text('refreshRates')),
+            ),
+            h('p', { className: 'dxp-head-note', 'aria-live': 'polite' },
+              busy && data ? text('refreshing') : text('ratesHint')),
+          ),
+        ),
+        h('div', { className: 'dxp-body' },
+          h('div', { className: 'dxp-inner' },
+            banner,
+            data ? h(SourceInfo, { pricing, rate }) : null,
+            data ? h(TariffDetails, { pricing }) : null,
+            cards,
+            missingNotice,
+            partial,
+            loading,
+            empty,
+            table,
+            footer,
+          ),
+        ),
+      )
+    }
+
+    class PanelBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { failed: false }
+      }
+
+      static getDerivedStateFromError() {
+        return { failed: true }
+      }
+
+      componentDidCatch(error) {
+        try {
+          console.error('[expenses-panel]', error)
+        } catch (ignored) {
+          /* журналирование не должно приводить к повторной ошибке */
+        }
+      }
+
+      render() {
+        if (this.state.failed) {
+          return h('div', { className: 'dxp-root' },
+            h('div', { className: 'dxp-notice' }, text('panelError')),
+          )
+        }
+        return this.props.children
+      }
+    }
+
+    const CSS = [
+      '.dxp-root{display:flex;flex-direction:column;height:100%;min-height:0;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.45}',
+      '.dxp-head{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;flex-wrap:wrap;padding:18px 24px 16px;border-bottom:1px solid var(--dsw-alias-border-l1)}',
+      '.dxp-heading{min-width:220px}',
+      '.dxp-title{margin:0;font-size:16px;font-weight:600;letter-spacing:-0.01em}',
+      '.dxp-sub{margin:3px 0 0;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-head-side{display:flex;flex-direction:column;align-items:flex-end;min-width:0}',
+      '.dxp-controls{display:flex;align-items:flex-end;gap:10px;flex-wrap:wrap}',
+      '.dxp-head-note{margin:6px 0 0;max-width:420px;font-size:11px;color:var(--dsw-alias-label-secondary);text-align:right}',
+      '.dxp-btn{height:30px;padding:0 13px;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;cursor:pointer;white-space:nowrap}',
+      '.dxp-btn:hover:enabled{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary)}',
+      '.dxp-btn:disabled{opacity:0.55;cursor:default}',
+      '.dxp-body{flex:1 1 auto;min-height:0;overflow:auto}',
+      '.dxp-inner{max-width:1080px;margin:0 auto;padding:18px 24px 28px}',
+      '.dxp-rates{display:flex;flex-direction:column;gap:2px;margin-bottom:14px;font-size:11px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-rates-line{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}',
+      '.dxp-rates-note{line-height:1.45}',
+      '.dxp-rates-error{color:var(--dsw-alias-state-error-primary)}',
+      '.dxp-tariffs{margin-bottom:14px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}',
+      '.dxp-tariffs-summary{padding:8px 12px;font-size:12px;color:var(--dsw-alias-label-secondary);cursor:pointer}',
+      '.dxp-tariffs-body{padding:2px 12px 10px;overflow-x:auto}',
+      '.dxp-tariff-table{width:100%;border-collapse:collapse;font-size:11.5px}',
+      '.dxp-tariff-table th{padding:5px 8px;text-align:left;font-weight:500;color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+      '.dxp-tariff-table td{padding:5px 8px;vertical-align:top;border-top:1px solid var(--dsw-alias-border-l1)}',
+      '.dxp-tariff-model{white-space:nowrap;color:var(--dsw-alias-label-primary)}',
+      '.dxp-tariff-rate{display:block;white-space:nowrap;font-variant-numeric:tabular-nums}',
+      '.dxp-tariff-note{margin:8px 0 0;font-size:11px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:18px}',
+      '.dxp-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:13px 15px 15px}',
+      '.dxp-card-title{margin:0 0 10px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:10px 12px}',
+      '.dxp-metric{display:flex;flex-direction:column;gap:2px;min-width:0}',
+      '.dxp-metric-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.dxp-metric-value{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}',
+      '.dxp-table{width:100%;border-collapse:collapse;font-size:12.5px}',
+      '.dxp-table th{position:sticky;top:0;z-index:1;padding:8px 12px;text-align:left;font-size:11px;font-weight:500;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-base);border-bottom:1px solid var(--dsw-alias-border-l1);white-space:nowrap}',
+      '.dxp-table td{padding:9px 12px;border-bottom:1px solid var(--dsw-alias-border-l1);vertical-align:top}',
+      '.dxp-table tbody tr:last-child td{border-bottom:none}',
+      '.dxp-table tbody tr:hover td{background:var(--dsw-alias-bg-layer-2)}',
+      '.dxp-row-error .dxp-session-meta{color:var(--dsw-alias-state-error-primary)}',
+      '.dxp-th-num{text-align:right}',
+      '.dxp-num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}',
+      '.dxp-cell-session{min-width:200px;max-width:420px}',
+      '.dxp-session-name{display:block;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dxp-session-meta{display:block;margin-top:1px;font-size:11px;color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.dxp-date{display:block;white-space:nowrap}',
+      '.dxp-date-time{display:block;font-size:11px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-cost{font-weight:500}',
+      '.dxp-notice{padding:26px 16px;text-align:center;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-notice-inline{padding:10px 12px;margin-bottom:14px;text-align:left;font-size:12px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px}',
+      '.dxp-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-state-error-primary);font-size:12px}',
+      '.dxp-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;font-size:11px;color:var(--dsw-alias-label-secondary)}',
+    ].join('\n')
+
+    function PanelPage() {
+      return h(React.Fragment, null,
+        h('style', { key: 'dxp-style' }, CSS),
+        h(PanelBoundary, null, h(SpendPanel, null)),
+      )
+    }
+
+    function PanelIcon(props) {
+      const size = props && typeof props.size === 'number' && props.size > 0 ? props.size : 16
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.7,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': true,
+        focusable: false,
+        style: { display: 'block' },
+      },
+        h('path', { d: 'M3 8.5A2.5 2.5 0 0 1 5.5 6H17a4 4 0 0 1 4 4v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3z' }),
+        h('path', { d: 'M3 8.5V7.2A2.2 2.2 0 0 1 5.2 5H16' }),
+        h('circle', { cx: 16.5, cy: 12.5, r: 1.15, fill: 'currentColor', stroke: 'none' }),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const locale = ctx.locale
+
+        if (locale && typeof locale.register === 'function') {
+          ctx.effect(() => {
+            const disposers = []
+            for (const id of ['en', 'ru']) {
+              try {
+                disposers.push(locale.register(NAMESPACE, id, TEXT))
+              } catch (error) {
+                /* словарь для этой локали уже занят — остаётся встроенный */
+              }
+            }
+            return () => {
+              for (const dispose of disposers) {
+                try {
+                  if (typeof dispose === 'function') dispose()
+                } catch (error) {
+                  /* повторное освобождение допустимо */
+                }
+              }
+            }
+          })
+        }
+
+        if (locale && typeof locale.bind === 'function') {
+          try {
+            boundTranslate = locale.bind(NAMESPACE)
+          } catch (error) {
+            boundTranslate = null
+          }
+        }
+
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_KEY,
+          order: 20,
+          label: () => text('nav'),
+        }, PanelIcon))
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_KEY,
+        }, PanelPage))
+      },
+    }
+  },
+})
