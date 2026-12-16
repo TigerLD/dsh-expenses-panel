@@ -62,6 +62,7 @@ window.__ModuleLoader__.load({
       createdLabel: 'Создана:',
       panelError: 'Не удалось отобразить панель расходов.',
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
+      skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
       unreadableHint: 'Журнал сессии не удалось прочитать. Подробности — в логе Harness.',
       timezoneNote: 'Даты и время в панели — по часовому поясу сервера.',
@@ -890,6 +891,13 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('partialError'))
         : null
 
+      const skippedUsage = data ? count(data.skippedUsage) : 0
+      const skippedUsageNotice = skippedUsage > 0
+        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' },
+          text('skippedUsageNotice', { count: formatTokens(skippedUsage) }),
+        )
+        : null
+
       const table = rows.length
         ? h('table', { className: 'dxp-table' },
           h('thead', null,
@@ -964,6 +972,7 @@ window.__ModuleLoader__.load({
             cards,
             missingNotice,
             partial,
+            skippedUsageNotice,
             loading,
             empty,
             table,

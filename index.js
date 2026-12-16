@@ -149,8 +149,27 @@ function beijingDayKey(time) {
   return date.getUTCFullYear() + '-' + pad(date.getUTCMonth() + 1) + '-' + pad(date.getUTCDate())
 }
 
-function toCount(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
+function measureUsage(usage) {
+  let skipped = 0
+  function read(name, required) {
+    const value = usage[name]
+    if (value === undefined || value === null) {
+      if (required) skipped += 1
+      return 0
+    }
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      skipped += 1
+      return 0
+    }
+    return value
+  }
+  const tokens = {
+    input: read('inputTokens', true),
+    output: read('outputTokens', true),
+    cacheRead: read('cacheReadTokens', false),
+    cacheWrite: read('cacheWriteTokens', false),
+  }
+  return { skipped, tokens }
 }
 
 function emptyTokens() {
@@ -259,6 +278,7 @@ function baseRow(header) {
     models: {},
     modelNames: [],
     today: emptyTotals(),
+    skippedUsage: 0,
     error: null,
   }
 }
@@ -296,12 +316,9 @@ function foldSession(header, events, context) {
     const data = event.data || null
     const usage = data && data.usage ? data.usage : null
     if (!usage) continue
-    const tokens = {
-      input: toCount(usage.inputTokens),
-      cacheRead: toCount(usage.cacheReadTokens),
-      cacheWrite: toCount(usage.cacheWriteTokens),
-      output: toCount(usage.outputTokens),
-    }
+    const measured = measureUsage(usage)
+    row.skippedUsage += measured.skipped
+    const tokens = measured.tokens
     if (!hasTokens(tokens)) continue
 
     addTokens(row, tokens)
@@ -797,6 +814,10 @@ export function apply(ctx) {
       generatedAt: now,
       today: todayKey,
       timezone: hostTimeZone(),
+      skippedUsage: sessions.reduce(
+        (total, row) => total + (row && typeof row.skippedUsage === 'number' ? row.skippedUsage : 0),
+        0,
+      ),
       sessions,
       pricing: pricingPayload(),
       rate: ratePayload(),

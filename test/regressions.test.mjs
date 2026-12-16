@@ -299,3 +299,40 @@ test('недавняя законченная сессия перечитыва�
     assert.equal(updated.payload.sessions[0].requests, 2)
   })
 })
+
+test('невалидные значения usage пропускаются и учитываются в skippedUsage', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'bad-usage', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'bad-usage', createdAt: ts },
+      events: [
+        {
+          type: 'assistant/message',
+          time: ts,
+          data: {
+            message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+            usage: {
+              inputTokens: '100',
+              outputTokens: 50,
+              cacheReadTokens: 1e21,
+              cacheWriteTokens: 0,
+            },
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(payload.skippedUsage, 2)
+    const row = payload.sessions.find((item) => item.id === 'bad-usage')
+    assert.equal(row.skippedUsage, 2)
+    assert.equal(row.input, 0)
+    assert.equal(row.cacheRead, 0)
+    assert.equal(row.output, 50)
+    assert.equal(row.models['deepseek-flash'].peak.output, 50)
+  })
+})

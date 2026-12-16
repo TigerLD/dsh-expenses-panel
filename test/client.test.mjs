@@ -266,3 +266,9 @@ test('резервный курс явно помечен и не имеет д�
     'Курс ЦБ: 83,3603 ₽/$ на 16.12.2026',
   )
 })
+
+test('предупреждение о пропущенных значениях usage содержит количество', () => {
+  const message = helpers.text('skippedUsageNotice', { count: 2 })
+  assert.ok(message.includes('usage'))
+  assert.ok(message.includes('2'))
+})
