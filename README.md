@@ -71,6 +71,7 @@ dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-
 - `client.js` — интерфейс: иконка, панель, расчёт стоимости, стили (только переменные темы DSH).
 - `test/host.test.mjs` — тесты серверной части (тарифы, курс, модели, периоды, кеш).
 - `test/client.test.mjs` — тесты логики клиента (стоимость, форматирование, агрегация).
+- `CHANGELOG.md` — история версий.
 - `locale/ru.json`, `locale/en.json` — название и описание плагина.
 - `icon.svg` — иконка.
 
