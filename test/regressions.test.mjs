@@ -261,3 +261,41 @@ test('праздничные дни КНР считаются непиковым
     assert.equal(row.models['deepseek-v4-pro'].offPeak.input, 100)
   })
 })
+
+test('недавняя законченная сессия перечитывается раз в 5 минут', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 12, 0, 0))
+  const sessionTime = Date.UTC(2026, 11, 16, 10, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'recent', createdAt: sessionTime, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      const eventCount = reads === 1 ? 1 : 2
+      const events = Array.from({ length: eventCount }, () => ({
+        type: 'assistant/message',
+        time: sessionTime,
+        data: {
+          message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+          usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+        },
+      }))
+      return { session: { id: 'recent', createdAt: sessionTime }, events }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(reads, 1)
+    assert.equal(first.payload.sessions[0].requests, 1)
+
+    await plugin.get('/expenses-panel/data')
+    assert.equal(reads, 1, 'в пределах 5 минут сессия берётся из кеша')
+
+    t.mock.timers.tick(5 * 60 * 1000)
+    const updated = await plugin.get('/expenses-panel/data')
+    assert.equal(reads, 2)
+    assert.equal(updated.payload.sessions[0].requests, 2)
+  })
+})

@@ -34,6 +34,8 @@ const TITLE_MISSING_TTL_MS = 5 * 60 * 1000
 const MODEL_KEY_SEP = '::'
 const FORCED_REFRESH_MIN_INTERVAL_MS = 10 * 1000
 const FORCED_RATES_MIN_INTERVAL_MS = 30 * 1000
+const RECENT_SESSION_WINDOW_MS = 24 * 60 * 60 * 1000
+const RECENT_SESSION_REFRESH_MS = 5 * 60 * 1000
 
 /** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
@@ -757,7 +759,20 @@ export function apply(ctx) {
       const cached = cache.get(id)
 
       if (!force && cached && !live && !cached.live) {
-        return Object.assign({}, cached.row, { title: titles.get(id) || cached.title || null })
+        // SessionRecord не содержит updatedAt/mtime/size/числа событий,
+        // поэтому недавнюю законченную сессию перечитываем раз в 5 минут.
+        const lastActive =
+          typeof cached.row.lastActiveAt === 'number' && Number.isFinite(cached.row.lastActiveAt)
+            ? cached.row.lastActiveAt
+            : cached.row.createdAt
+        const recentlyActive =
+          typeof lastActive === 'number' &&
+          Number.isFinite(lastActive) &&
+          now - lastActive <= RECENT_SESSION_WINDOW_MS
+        const checkedFresh = now - (cached.checkedAt || 0) < RECENT_SESSION_REFRESH_MS
+        if (!recentlyActive || checkedFresh) {
+          return Object.assign({}, cached.row, { title: titles.get(id) || cached.title || null })
+        }
       }
 
       try {
@@ -765,7 +780,7 @@ export function apply(ctx) {
         const session = snapshot && snapshot.session ? snapshot.session : header
         const row = foldSession(session, snapshot ? snapshot.events : null, context)
         const title = titles.get(id) || null
-        cache.set(id, { row, live, title, titleAt: now })
+        cache.set(id, { row, live, title, titleAt: now, checkedAt: now })
         return Object.assign({}, row, { title })
       } catch (error) {
         const message = errorText(error)
