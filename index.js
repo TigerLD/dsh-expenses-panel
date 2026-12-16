@@ -392,7 +392,7 @@ function cleanModelName(value) {
 }
 
 /** Разбирает Markdown-таблицу официальной страницы цен DeepSeek. */
-function parsePricingMarkdown(text) {
+export function parsePricingMarkdown(text) {
   const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)
   const rows = []
   for (const line of lines) {
@@ -484,7 +484,7 @@ function parsePricingMarkdown(text) {
 }
 
 /** Разбирает XML ЦБ РФ (windows-1251); нужны только ASCII-поля USD. */
-function parseCbrXml(text) {
+export function parseCbrXml(text) {
   const source = String(text || '')
   const dateMatch = /<ValCurs[^>]*\bDate="([^"]+)"/i.exec(source)
   const blocks = source.split(/<Valute\b/i).slice(1)

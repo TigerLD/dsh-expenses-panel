@@ -13,7 +13,8 @@
     "test": "node --test"
   },
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.3.0-rc.2",
+    "node": ">=20"
   },
   "type": "module",
   "exports": {

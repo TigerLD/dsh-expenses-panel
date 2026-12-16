@@ -394,3 +394,142 @@ test('первый запрос не ждёт внешнюю сеть', async ()
     globalThis.fetch = originalFetch
   }
 })
+
+test('нечитаемая сессия не искажает итоги', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [
+      { header: { id: 'ok', createdAt: ts, cwd: '/work/app' }, live: false },
+      { header: { id: 'bad', createdAt: ts, cwd: '/work/lib' }, live: false },
+    ],
+    readSession: (id) => {
+      if (id === 'bad') throw new Error('журнал повреждён')
+      return {
+        session: { id: 'ok', createdAt: ts },
+        events: [
+          {
+            type: 'assistant/message',
+            time: ts,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+            },
+          },
+          {
+            type: 'assistant/message',
+            time: ts,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const ok = payload.sessions.find((item) => item.id === 'ok')
+    const bad = payload.sessions.find((item) => item.id === 'bad')
+    assert.equal(ok.input, 20)
+    assert.equal(ok.requests, 2)
+    assert.equal(bad.error, 'журнал повреждён')
+    assert.equal(bad.input, 0)
+    assert.equal(bad.requests, 0)
+    assert.equal(payload.skippedUsage, 0)
+  })
+})
+
+test('без строк PEAK тарифы остаются live:false с ошибкой парсера', async () => {
+  const pricingWithoutPeak = SAMPLE_PRICING.split('\n')
+    .filter((line) => !line.includes('| PEAK |'))
+    .join('\n')
+  const { fetchImpl } = createFetchStub({ pricing: pricingWithoutPeak })
+  const plugin = createHarness({
+    records: [],
+    readSession: () => ({ session: {}, events: [] }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(payload.pricing.live, false)
+    assert.match(payload.pricing.error, /не хватает цены .*peak/)
+    assert.equal(payload.rate.live, true)
+  })
+})
+
+test('переход суток пересчитывает «Сегодня»', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const before = new Date(2026, 11, 16, 23, 59, 30).getTime()
+  t.mock.timers.setTime(before)
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'day', createdAt: before, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      return {
+        session: { id: 'day', createdAt: before },
+        events: [
+          {
+            type: 'assistant/message',
+            time: before,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(first.payload.today, '2026-12-16')
+    assert.equal(first.payload.sessions[0].today.input, 10)
+    t.mock.timers.tick(60 * 1000)
+    const next = await plugin.get('/expenses-panel/data')
+    assert.equal(next.payload.today, '2026-12-17')
+    assert.equal(next.payload.sessions[0].today.input, 0)
+    assert.equal(reads, 2)
+  })
+})
+
+test('фоновое обновление курса выставляет ratesRefreshing', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 12, 0, 0))
+  const base = createFetchStub()
+  let holdRate = false
+  let releaseRate
+  const rateGate = new Promise((resolve) => {
+    releaseRate = resolve
+  })
+  async function fetchImpl(url) {
+    if (holdRate && url === RATE_URL) await rateGate
+    return base.fetchImpl(url)
+  }
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const plugin = createHarness({
+    records: [{ header: { id: 'bg', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({ session: { id: 'bg', createdAt: ts }, events: [] }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = await plugin.get('/expenses-panel/data?rates=1')
+    const oldFetchedAt = first.payload.rate.fetchedAt
+    assert.ok(oldFetchedAt > 0)
+    t.mock.timers.tick(60 * 60 * 1000 + 1000)
+    holdRate = true
+    const background = await plugin.get('/expenses-panel/data')
+    assert.equal(background.payload.ratesRefreshing, true)
+    assert.equal(background.payload.rate.fetchedAt, oldFetchedAt)
+    releaseRate()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const updated = await plugin.get('/expenses-panel/data')
+    assert.equal(updated.payload.ratesRefreshing, false)
+    assert.ok(updated.payload.rate.fetchedAt > oldFetchedAt)
+  })
+})

@@ -68,7 +68,7 @@ dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-
 
 ## Проверка
 
-Тесты запускаются командой `npm test` или `node --test`. В `test/host.test.mjs` проверяются тарифы, курс, провайдеры, кеш заголовков и сессий, в `test/client.test.mjs` — сопоставление моделей, расчёт стоимости, форматирование дат/времени по часовому поясу и агрегация.
+Тесты запускаются командой `npm test` или `node --test`; CI проверяет Node 20 и 22. В `test/host.test.mjs` проверяются тарифы, курс, провайдеры, кеш заголовков и сессий, в `test/client.test.mjs` — сопоставление моделей, расчёт стоимости, форматирование дат/времени по часовому поясу и агрегация, в `test/parsers.test.mjs` — снимок реальной страницы цен `test/fixtures/pricing.md` и варианты парсеров, в `test/regressions.test.mjs` — исправления по ревью (исторические тарифы, праздники, лимиты, HEAD, фоновое обновление).
 
 ## Файлы
 
@@ -76,6 +76,8 @@ dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-
 - `client.js` — интерфейс: иконка, панель, расчёт стоимости, стили (только переменные темы DSH).
 - `test/host.test.mjs` — тесты серверной части (тарифы, курс, модели, периоды, кеш).
 - `test/client.test.mjs` — тесты логики клиента (стоимость, форматирование, агрегация).
+- `test/parsers.test.mjs` и `test/fixtures/pricing.md` — парсеры тарифов и курса на реальном снимке страницы.
+- `test/regressions.test.mjs` — регрессионные тесты исправлений.
 - `CHANGELOG.md` — история версий.
 - `locale/ru.json`, `locale/en.json` — название и описание плагина.
 - `icon.svg` — иконка.
