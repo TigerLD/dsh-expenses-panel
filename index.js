@@ -871,6 +871,14 @@ export function apply(ctx) {
         res.end(body)
         return
       }
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'content-type': 'application/json; charset=utf-8',
+          'cache-control': 'no-store',
+        })
+        res.end()
+        return
+      }
       let refresh = false
       let refreshRates = false
       try {

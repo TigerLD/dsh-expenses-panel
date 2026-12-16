@@ -336,3 +336,23 @@ test('невалидные значения usage пропускаются и у
     assert.equal(row.models['deepseek-flash'].peak.output, 50)
   })
 })
+
+test('HEAD отвечает без сбора данных', async () => {
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'head-session', createdAt: 0, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      throw new Error('HEAD не должен читать журнал')
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const response = await plugin.call('HEAD', '/expenses-panel/data')
+    assert.equal(response.status, 200)
+    assert.equal(response.headers['content-type'], 'application/json; charset=utf-8')
+    assert.equal(response.headers['cache-control'], 'no-store')
+    assert.equal(response.body, undefined)
+    assert.equal(plugin.readCalls.length, 0)
+    assert.equal(plugin.titleCalls.length, 0)
+  })
+})
