@@ -414,6 +414,59 @@ test('отсутствующие поля usage не увеличивают skip
   })
 })
 
+test('границы пиковых окон: полуинтервалы [01:00,04:00) и [06:00,10:00)', async () => {
+  const date = [2026, 8, 16] // среда, после 10.09.2026
+  const cases = [
+    ['00:59', 0, 59, false],
+    ['01:00', 1, 0, true],
+    ['03:59', 3, 59, true],
+    ['04:00', 4, 0, false],
+    ['05:59', 5, 59, false],
+    ['06:00', 6, 0, true],
+    ['09:59', 9, 59, true],
+    ['10:00', 10, 0, false],
+  ]
+  const byId = new Map()
+  const records = cases.map(([label, hours, minutes, expectedPeak]) => {
+    const id = 'peak-boundary-' + label
+    const time = Date.UTC(date[0], date[1], date[2], hours, minutes, 0)
+    byId.set(id, { time, expectedPeak })
+    return { header: { id, createdAt: time, cwd: '/work/app' }, live: false }
+  })
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records,
+    readSession: (id) => {
+      const { time } = byId.get(id)
+      return {
+        session: { id, createdAt: time },
+        events: [
+          {
+            type: 'assistant/message',
+            time,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-pro' } },
+              usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    for (const [label] of cases) {
+      const id = 'peak-boundary-' + label
+      const { expectedPeak } = byId.get(id)
+      const row = payload.sessions.find((item) => item.id === id)
+      const groups = row.models['deepseek-v4-pro']
+      assert.equal(groups.peak.input, expectedPeak ? 1 : 0, label + ' peak')
+      assert.equal(groups.offPeak.input, expectedPeak ? 0 : 1, label + ' offPeak')
+    }
+  })
+})
+
 test('HEAD отвечает без сбора данных', async () => {
   const { fetchImpl } = createFetchStub()
   const plugin = createHarness({
