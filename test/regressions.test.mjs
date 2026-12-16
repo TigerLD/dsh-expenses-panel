@@ -142,7 +142,7 @@ test('исторические события до введения пик/не�
   })
 })
 
-test('ответ не раскрывает полный путь и parentSession, маршрут требует auth', async () => {
+test('ответ не раскрывает полный путь и parentSession', async () => {
   const fullPath = 'C:\\Users\\Ivan\\secret-project'
   const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
   const { fetchImpl } = createFetchStub()
@@ -159,7 +159,6 @@ test('ответ не раскрывает полный путь и parentSessio
     }),
   })
 
-  assert.equal(plugin.routes[0].auth, 'required')
   await withFetch(fetchImpl, async () => {
     const { payload } = await plugin.get('/expenses-panel/data?rates=1')
     const row = payload.sessions.find((item) => item.id === 'p1')

@@ -2,6 +2,12 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [Unreleased]
+
+### Документация
+
+- Уточнено описание авторизации: `webServer.register()` в Harness 0.3.0-rc.2 поддерживает `auth: 'required'`, но сама проверка выполняется обработчиком `webserver/authorize`; без него маршрут получает 503. Для удалённого доступа нужен плагин-аутентификатор или привязка к loopback.
+
 ## [1.0.3] — 2026-12-16
 
 ### Исправлено
@@ -62,6 +68,7 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.0.3...HEAD
 [1.0.3]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.0.3
 [1.0.2]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.0.2
 [1.0.1]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.0.1
