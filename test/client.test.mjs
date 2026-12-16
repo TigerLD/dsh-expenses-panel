@@ -243,3 +243,14 @@ test('метаданные сессии показывают только имя
     'secret-project',
   )
 })
+
+test('резервный курс явно помечен и не имеет даты ЦБ', () => {
+  assert.equal(
+    helpers.rateSummary({ usdRub: 83.3603, date: '', live: false, fetchedAt: null }),
+    'Курс ЦБ: 83,3603 ₽/$ (резервный, с cbr.ru не получен)',
+  )
+  assert.equal(
+    helpers.rateSummary({ usdRub: 83.3603, date: '16.12.2026', live: true, fetchedAt: 1 }),
+    'Курс ЦБ: 83,3603 ₽/$ на 16.12.2026',
+  )
+})

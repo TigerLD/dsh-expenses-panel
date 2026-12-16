@@ -276,6 +276,7 @@ test('cooldown после ошибки без предыдущих данных'
     assert.equal(first.payload.pricing.error, 'сеть недоступна')
     assert.equal(first.payload.rate.error, 'сеть недоступна')
     assert.ok(first.payload.rate.usdRub > 0)
+    assert.equal(first.payload.rate.date, '', 'резервный курс не должен иметь дату ЦБ')
 
     // После ошибки обычный запрос в течение cooldown не ходит в сеть.
     state.calls = 0

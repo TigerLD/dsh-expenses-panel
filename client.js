@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       rateLine: 'Курс ЦБ: {rate} ₽/$',
       rateLineDated: 'Курс ЦБ: {rate} ₽/$ на {date}',
       rateUnavailable: 'Курс ЦБ: нет данных',
-      baseline: 'базовый',
+      baseline: 'резервный, с cbr.ru не получен',
       pricesLineUpdated: 'Тарифы DeepSeek: обновлены {when}',
       pricesLineBuiltin: 'Тарифы DeepSeek: встроенные',
       pricesLineStale: 'Тарифы DeepSeek: последние полученные ({when})',
@@ -601,19 +601,21 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function rateSummary(rate) {
+      const usdRub = count(rate.usdRub)
+      if (!(usdRub > 0)) return text('rateUnavailable')
+      let rateText = formatCbrRate(usdRub)
+      rateText = rate.date
+        ? text('rateLineDated', { rate: rateText, date: rate.date })
+        : text('rateLine', { rate: rateText })
+      if (!rate.live) rateText += ' (' + text('baseline') + ')'
+      return rateText
+    }
+
     function SourceInfo(props) {
       const pricing = props.pricing || {}
       const rate = props.rate || {}
-      const usdRub = count(rate.usdRub)
-      let rateText = usdRub > 0 ? formatCbrRate(usdRub) : ''
-      if (rateText) {
-        rateText = rate.date
-          ? text('rateLineDated', { rate: rateText, date: rate.date })
-          : text('rateLine', { rate: rateText })
-        if (!rate.live) rateText += ' (' + text('baseline') + ')'
-      } else {
-        rateText = text('rateUnavailable')
-      }
+      const rateText = rateSummary(rate)
 
       let pricesText
       if (pricing.fetchedAt) {
@@ -1136,6 +1138,7 @@ window.__ModuleLoader__.load({
         formatTokens,
         modelLabel,
         peakRuleText,
+        rateSummary,
         sessionMeta,
         text,
       },

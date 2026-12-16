@@ -82,7 +82,7 @@ const BASELINE_PRICING = {
 /** Базовый курс доллара ЦБ на случай недоступности cbr.ru. */
 const BASELINE_RATE = {
   usdRub: 83.3603,
-  date: '16.12.2026',
+  date: '',
   source: RATE_URL,
 }
 
