@@ -37,7 +37,7 @@
 
 ## Установка из GitHub
 
-Репозиторий приватный, поэтому нужны доступ к нему и настроенные Git-учётные данные (credential helper или SSH). В терминале, где доступна команда `dsh` (установленный DeepSeek Harness):
+Репозиторий публичный. В терминале, где доступна команда `dsh` (установленный DeepSeek Harness):
 
 ```powershell
 dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
@@ -46,10 +46,10 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 Вместо `desktop` укажите имя своего профиля. Для фиксированной версии добавьте тег:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.0.1"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.0.2"
 ```
 
-Если HTTPS-доступ к приватному репозиторию не настроен, используйте SSH-форму:
+Если HTTPS-доступ недоступен, можно использовать SSH-форму:
 
 ```powershell
 dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-panel.git"
