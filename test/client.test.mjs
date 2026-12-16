@@ -132,6 +132,16 @@ test('сопоставление моделей и расчёт стоимост
   const unknownCost = helpers.costOfUsage(unknownUsage, PRICING, 100)
   assert.equal(unknownCost.rub, 0)
   assert.deepEqual(unknownCost.missing, ['our-free-model/deepseek-flash'])
+
+  const historicalUsage = {
+    'before-peak-pricing': {
+      peak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: { input: 1000, cacheRead: 0, cacheWrite: 0, output: 100 },
+    },
+  }
+  const historicalCost = helpers.costOfUsage(historicalUsage, PRICING, 100)
+  assert.equal(historicalCost.rub, 0)
+  assert.deepEqual(historicalCost.missing, ['до введения пик/непик'])
 })
 
 test('агрегация по моделям и периодам', () => {

@@ -57,6 +57,7 @@ window.__ModuleLoader__.load({
       unreadable: 'лог не читается',
       subagent: 'подагент',
       unknownModel: 'модель неизвестна',
+      legacyTariffGroup: 'до введения пик/непик',
       generated: 'Обновлено',
       createdLabel: 'Создана:',
       panelError: 'Не удалось отобразить панель расходов.',
@@ -414,6 +415,7 @@ window.__ModuleLoader__.load({
 
     function modelLabel(key) {
       const value = String(key || '')
+      if (value === 'before-peak-pricing') return text('legacyTariffGroup')
       const index = value.indexOf('::')
       if (index < 0) return value
       return value.slice(0, index) + '/' + value.slice(index + 2)

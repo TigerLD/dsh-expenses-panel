@@ -38,6 +38,19 @@ const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
 /** Дни недели (0 — воскресенье) с пиковыми ценами: понедельник–пятница. */
 const DEFAULT_PEAK_WEEKDAYS = [1, 2, 3, 4, 5]
 /**
+ * Текущая схема пик/непик действует с 16:00 UTC 16.08.2026
+ * (https://api-docs.deepseek.com/news/news260813.md). События раньше не
+ * тарифицируются: исторические цены не выдумываем.
+ */
+const PEAK_PRICING_START_UTC = Date.UTC(2026, 7, 16, 16, 0, 0)
+/**
+ * Расширяемая история тарифов: [{ effectiveFromUtc, models }].
+ * TODO: заполнить подтверждёнными значениями; цены Flash менялись
+ * с 04:00 UTC 10.09.2026 (https://api-docs.deepseek.com/news/news260910.md).
+ */
+const TARIFF_HISTORY = []
+const BEFORE_PEAK_GROUP = 'before-peak-pricing'
+/**
  * Официальные провайдеры DeepSeek: только их запросы тарифицируются по
  * странице DeepSeek. Это id маршрутов `dsh-llm-deepseek-account` и
  * `dsh-llm-deepseek-api-key`.
@@ -257,11 +270,13 @@ function foldSession(header, events, context) {
     if (!hasTokens(tokens)) continue
 
     addTokens(row, tokens)
-    const rateKey = isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
-    addModelUsage(row.models, model, rateKey, tokens)
+    const historical = time < PEAK_PRICING_START_UTC
+    const usageGroup = historical ? BEFORE_PEAK_GROUP : model
+    const rateKey = historical ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
+    addModelUsage(row.models, usageGroup, rateKey, tokens)
     if (isToday) {
       addTokens(today, tokens)
-      addModelUsage(today.models, model, rateKey, tokens)
+      addModelUsage(today.models, usageGroup, rateKey, tokens)
     }
   }
   return row

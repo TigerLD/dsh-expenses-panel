@@ -20,9 +20,9 @@ Peak hours are 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday, exclu
 
 const SAMPLE_CBR = '<ValCurs Date="16.12.2026"><Valute ID="R01235"><CharCode>USD</CharCode><Nominal>1</Nominal><Value>83,3603</Value></Valute></ValCurs>'
 
-const PEAK = Date.UTC(2024, 0, 3, 2, 0, 0) // среда, 02:00 UTC
-const OFF_PEAK = Date.UTC(2024, 0,3, 5, 0, 0) // среда, 05:00 UTC
-const WEEKEND = Date.UTC(2024, 0, 6, 2, 0, 0) // суббота, 02:00 UTC
+const PEAK = Date.UTC(2026, 11, 8, 2, 0, 0) // вторник, 02:00 UTC
+const OFF_PEAK = Date.UTC(2026, 11, 8, 5, 0, 0) // вторник, 05:00 UTC
+const WEEKEND = Date.UTC(2026, 11, 12, 2, 0, 0) // суббота, 02:00 UTC
 
 function createFetchStub() {
   const state = { calls: 0, fail: false }

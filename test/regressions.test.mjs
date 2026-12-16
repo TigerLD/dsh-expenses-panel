@@ -1,0 +1,143 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+import { apply } from '../index.js'
+
+const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
+const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
+
+const SAMPLE_PRICING = `| MODEL | MODEL | MODEL | deepseek-flash(1) | deepseek-v4-pro |
+| --- | --- | --- | --- | --- |
+| PRICING(2) | 1M INPUT TOKENS / (CACHE HIT) | OFF-PEAK | $0.003 | $0.022 |
+| PRICING(2) | 1M INPUT TOKENS / (CACHE HIT) | PEAK | $0.006 | $0.044 |
+| PRICING(2) | 1M INPUT TOKENS / (CACHE MISS) | OFF-PEAK | $0.15 | $0.66 |
+| PRICING(2) | 1M INPUT TOKENS / (CACHE MISS) | PEAK | $0.3 | $1.32 |
+| PRICING(2) | 1M OUTPUT TOKENS | OFF-PEAK | $0.6 | $1.98 |
+| PRICING(2) | 1M OUTPUT TOKENS | PEAK | $1.2 | $3.96 |
+
+Peak hours are 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday, excluding Chinese public holidays.
+`
+
+const SAMPLE_CBR = '<ValCurs Date="16.12.2026"><Valute ID="R01235"><CharCode>USD</CharCode><Nominal>1</Nominal><Value>83,3603</Value></Valute></ValCurs>'
+
+function createFetchStub(overrides = {}) {
+  const state = {
+    calls: 0,
+    fail: false,
+    pricing: overrides.pricing === undefined ? SAMPLE_PRICING : overrides.pricing,
+    cbr: overrides.cbr === undefined ? SAMPLE_CBR : overrides.cbr,
+  }
+
+  async function fetchImpl(url) {
+    state.calls += 1
+    if (state.fail) throw new Error('сеть недоступна')
+    const text = url === PRICING_URL ? state.pricing : url === RATE_URL ? state.cbr : null
+    if (text == null) throw new Error('неожиданный адрес: ' + url)
+    return { ok: true, async arrayBuffer() { return new TextEncoder().encode(text) } }
+  }
+
+  return { state, fetchImpl }
+}
+
+function createHarness({ records, readSession }) {
+  const routes = []
+  const readCalls = []
+  const titleCalls = []
+  const ctx = {
+    logger: { warn: () => {} },
+    effect(fn) {
+      const dispose = fn()
+      return typeof dispose === 'function' ? dispose : () => {}
+    },
+    webServer: {
+      register(route) {
+        routes.push(route)
+        return () => {}
+      },
+    },
+    sessionQuery: {
+      async listSessions() {
+        return records
+      },
+      async readTitleSnapshots(ids) {
+        titleCalls.push(...ids)
+        return ids.map((id) => ({
+          sessionId: id,
+          status: 'fulfilled',
+          value: { title: { title: 'Сессия ' + id } },
+        }))
+      },
+      async readSession(id) {
+        readCalls.push(id)
+        return readSession(id)
+      },
+    },
+  }
+  apply(ctx)
+  assert.equal(routes.length, 1)
+
+  function call(method, url) {
+    return new Promise((resolve) => {
+      const res = {
+        writeHead(status, headers) {
+          this.status = status
+          this.headers = headers
+        },
+        end(body) {
+          resolve({ status: this.status, headers: this.headers, body })
+        },
+      }
+      routes[0].handler({ method, url }, res)
+    })
+  }
+
+  async function get(url) {
+    const response = await call('GET', url)
+    return { response, payload: response.body ? JSON.parse(response.body) : null }
+  }
+
+  return { call, get, readCalls, titleCalls, routes }
+}
+
+async function withFetch(fetchImpl, work) {
+  const originalFetch = globalThis.fetch
+  globalThis.fetch = fetchImpl
+  try {
+    return await work()
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+}
+
+test('исторические события до введения пик/непик не тарифицируются', async () => {
+  const historicalTime = Date.UTC(2026, 7, 1, 2, 0, 0) // 01.08.2026 02:00 UTC
+  const { state, fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'h1', createdAt: historicalTime, cwd: 'C:\\work\\app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'h1', createdAt: historicalTime },
+      events: [
+        {
+          type: 'assistant/message',
+          time: historicalTime,
+          data: {
+            message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+            usage: { inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 100 },
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(state.calls, 2)
+    const row = payload.sessions.find((item) => item.id === 'h1')
+    assert.equal(row.input, 1000)
+    assert.equal(row.output, 100)
+    assert.equal(row.modelNames.includes('deepseek-flash'), true)
+    assert.equal(row.models['deepseek-flash'], undefined, 'историческая модель не должна получать текущий тариф')
+    assert.equal(row.models['before-peak-pricing'].offPeak.input, 1000)
+    assert.equal(row.models['before-peak-pricing'].peak.input, 0)
+  })
+})
