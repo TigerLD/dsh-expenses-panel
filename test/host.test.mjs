@@ -271,12 +271,15 @@ test('cooldown после ошибки без предыдущих данных'
     const plugin = createPlugin()
     const first = await plugin.get('/expenses-panel/data')
     assert.equal(first.response.status, 200)
-    assert.equal(state.calls, 2)
     assert.equal(first.payload.pricing.live, false)
-    assert.equal(first.payload.pricing.error, 'сеть недоступна')
-    assert.equal(first.payload.rate.error, 'сеть недоступна')
-    assert.ok(first.payload.rate.usdRub > 0)
-    assert.equal(first.payload.rate.date, '', 'резервный курс не должен иметь дату ЦБ')
+    assert.equal(first.payload.ratesRefreshing, true, 'первый запрос не ждёт сеть')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const errored = await plugin.get('/expenses-panel/data')
+    assert.equal(state.calls, 2)
+    assert.equal(errored.payload.pricing.error, 'сеть недоступна')
+    assert.equal(errored.payload.rate.error, 'сеть недоступна')
+    assert.ok(errored.payload.rate.usdRub > 0)
+    assert.equal(errored.payload.rate.date, '', 'резервный курс не должен иметь дату ЦБ')
 
     // После ошибки обычный запрос в течение cooldown не ходит в сеть.
     state.calls = 0

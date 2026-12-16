@@ -671,6 +671,14 @@ export function apply(ctx) {
     await Promise.all([loadPricing(force), loadRate(force)])
   }
 
+  function ratesNeedRefresh() {
+    const now = Date.now()
+    return (
+      (!pricingFresh() && now >= pricingState.retryAt) ||
+      (!rateFresh() && now >= rateState.retryAt)
+    )
+  }
+
   function pricingPayload() {
     return {
       source: pricingState.data.source,
@@ -896,19 +904,11 @@ export function apply(ctx) {
         if (canForceRates) {
           lastForcedRatesAt = now
           await ensureRates(true)
-        } else if (pricingState.fetchedAt > 0 && rateState.fetchedAt > 0) {
-          if (!pricingFresh() || !rateFresh()) {
-            // Отдаём данные сразу, а устаревшие тарифы/курс обновляем в фоне.
-            const needsRefresh =
-              (!pricingFresh() && Date.now() >= pricingState.retryAt) ||
-              (!rateFresh() && Date.now() >= rateState.retryAt)
-            if (needsRefresh) {
-              ratesRefreshing = true
-              void ensureRates(false).catch(() => {})
-            }
-          }
-        } else {
-          await ensureRates(false)
+        } else if (ratesNeedRefresh()) {
+          // Первый и последующие запросы не ждут сеть: отдаём встроенные или
+          // последние значения, а тарифы/курс обновляем в фоне.
+          ratesRefreshing = true
+          void ensureRates(false).catch(() => {})
         }
         const payload = await requestCollection(refresh)
         const responsePayload = Object.assign({}, payload, { ratesRefreshing })

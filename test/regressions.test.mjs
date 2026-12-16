@@ -356,3 +356,41 @@ test('HEAD отвечает без сбора данных', async () => {
     assert.equal(plugin.titleCalls.length, 0)
   })
 })
+
+test('первый запрос не ждёт внешнюю сеть', async () => {
+  const originalFetch = globalThis.fetch
+  let release
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  globalThis.fetch = async (url) => {
+    await gate
+    const text = url === PRICING_URL ? SAMPLE_PRICING : SAMPLE_CBR
+    return { ok: true, async arrayBuffer() { return new TextEncoder().encode(text) } }
+  }
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const plugin = createHarness({
+    records: [{ header: { id: 'first-load', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({ session: { id: 'first-load', createdAt: ts }, events: [] }),
+  })
+
+  try {
+    const request = plugin.get('/expenses-panel/data')
+    const result = await Promise.race([
+      request,
+      new Promise((resolve) => setTimeout(() => resolve(null), 100)),
+    ])
+    assert.ok(result, 'ответ не должен ждать внешнюю сеть')
+    assert.equal(result.response.status, 200)
+    assert.equal(result.payload.pricing.live, false)
+    assert.equal(result.payload.ratesRefreshing, true)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const after = await plugin.get('/expenses-panel/data')
+    assert.equal(after.payload.pricing.live, true)
+    assert.equal(after.payload.rate.live, true)
+  } finally {
+    release()
+    globalThis.fetch = originalFetch
+  }
+})
