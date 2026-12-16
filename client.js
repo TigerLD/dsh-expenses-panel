@@ -493,6 +493,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         let alive = true
         let controller = null
+        let followUpTimer = null
         if (typeof AbortController === 'function') controller = new AbortController()
 
         setState((previous) => ({
@@ -522,6 +523,12 @@ window.__ModuleLoader__.load({
             }
             lastPayload = data
             setState({ status: 'ready', data, error: null })
+            if (data.ratesRefreshing === true) {
+              followUpTimer = setTimeout(() => {
+                if (!alive) return
+                setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
+              }, 1500)
+            }
           })
           .catch((error) => {
             if (!alive) return
@@ -536,6 +543,7 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false
           if (controller) controller.abort()
+          if (followUpTimer !== null) clearTimeout(followUpTimer)
         }
       }, [request.id])
 
@@ -820,9 +828,9 @@ window.__ModuleLoader__.load({
           if (document.visibilityState === 'visible') maybeRefresh(60 * 1000)
         }, 15 * 60 * 1000)
         const onVisibility = () => {
-          if (document.visibilityState === 'visible') maybeRefresh(30 * 1000)
+          if (document.visibilityState === 'visible') maybeRefresh(5 * 60 * 1000)
         }
-        const onFocus = () => maybeRefresh(30 * 1000)
+        const onFocus = () => maybeRefresh(5 * 60 * 1000)
         document.addEventListener('visibilitychange', onVisibility)
         window.addEventListener('focus', onFocus)
         return () => {
@@ -839,8 +847,9 @@ window.__ModuleLoader__.load({
         const check = () => {
           const day = dayKeyInZone(timeZone)
           if (day === lastDay) return
+          if (busyRef.current) return
           lastDay = day
-          if (!busyRef.current) stats.refreshData()
+          stats.refreshData()
         }
         const timer = window.setInterval(check, 60 * 1000)
         return () => window.clearInterval(timer)

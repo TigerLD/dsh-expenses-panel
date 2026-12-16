@@ -29,12 +29,21 @@ const RATE_TTL_MS = 60 * 60 * 1000
 const FETCH_TIMEOUT_MS = 6000
 const MAX_FETCH_BYTES = 2 * 1024 * 1024
 const ERROR_COOLDOWN_MS = 5 * 60 * 1000
+const TITLE_TTL_MS = 30 * 60 * 1000
+const TITLE_MISSING_TTL_MS = 5 * 60 * 1000
 const MODEL_KEY_SEP = '::'
 
 /** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
 /** Дни недели (0 — воскресенье) с пиковыми ценами: понедельник–пятница. */
 const DEFAULT_PEAK_WEEKDAYS = [1, 2, 3, 4, 5]
+/**
+ * Официальные провайдеры DeepSeek: только их запросы тарифицируются по
+ * странице DeepSeek. Это id маршрутов `dsh-llm-deepseek-account` и
+ * `dsh-llm-deepseek-api-key`.
+ */
+const DEEPSEEK_DIRECT_PROVIDERS = new Set(['deepseek-account', 'deepseek-official'])
+const UNKNOWN_PROVIDER = 'unknown-provider'
 
 /** Базовые цены на случай, если официальную страницу получить не удалось. */
 const BASELINE_PRICING = {
@@ -168,20 +177,18 @@ function eventModel(event) {
  * сопоставит такую модель с тарифами DeepSeek.
  */
 function isDirectDeepSeekProvider(provider) {
-  if (!provider) return true
-  return provider === 'deepseek' || provider.indexOf('deepseek-') === 0 || provider.indexOf('deepseek_') === 0
+  return DEEPSEEK_DIRECT_PROVIDERS.has(provider)
 }
 
 function modelKey(info) {
-  if (info.model === 'unknown' && !info.provider) return info.model
-  if (!info.provider || isDirectDeepSeekProvider(info.provider)) return info.model
-  return info.provider + MODEL_KEY_SEP + info.model
+  if (isDirectDeepSeekProvider(info.provider)) return info.model
+  return (info.provider || UNKNOWN_PROVIDER) + MODEL_KEY_SEP + info.model
 }
 
 function modelDisplayName(info) {
   if (info.model === 'unknown') return info.model
-  if (!info.provider || isDirectDeepSeekProvider(info.provider)) return info.model
-  return info.provider + '/' + info.model
+  if (isDirectDeepSeekProvider(info.provider)) return info.model
+  return (info.provider || UNKNOWN_PROVIDER) + '/' + info.model
 }
 
 /** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
@@ -663,8 +670,31 @@ export function apply(ctx) {
     }
 
     const ids = records.map((record) => record.header.id)
-    const titles = await readTitles(ids)
     const seen = new Set(ids)
+    const titleIds = []
+    for (const record of records) {
+      const id = record.header.id
+      const cached = cache.get(id)
+      const live = record.live === true
+      const titleTtl = cached && cached.title ? TITLE_TTL_MS : TITLE_MISSING_TTL_MS
+      if (force || live || !cached || now - (cached.titleAt || 0) >= titleTtl) titleIds.push(id)
+    }
+    const fetchedTitles = await readTitles(titleIds)
+    for (const record of records) {
+      const id = record.header.id
+      const cached = cache.get(id)
+      if (!cached || !fetchedTitles.has(id)) continue
+      cached.title = fetchedTitles.get(id)
+      cached.titleAt = now
+    }
+    const titles = new Map()
+    for (const record of records) {
+      const id = record.header.id
+      const cached = cache.get(id)
+      const fetched = fetchedTitles.get(id)
+      if (fetched != null) titles.set(id, fetched)
+      else if (cached && cached.title) titles.set(id, cached.title)
+    }
 
     const sessions = await mapLimit(records, READ_CONCURRENCY, async (record) => {
       const header = record.header
@@ -674,14 +704,15 @@ export function apply(ctx) {
       const cached = cache.get(id)
 
       if (!force && cached && !live && !cached.live) {
-        return Object.assign({}, cached.row, { title })
+        return Object.assign({}, cached.row, { title: titles.get(id) || cached.title || null })
       }
 
       try {
         const snapshot = await ctx.sessionQuery.readSession(id)
         const session = snapshot && snapshot.session ? snapshot.session : header
         const row = foldSession(session, snapshot ? snapshot.events : null, context)
-        cache.set(id, { row, live })
+        const title = titles.get(id) || null
+        cache.set(id, { row, live, title, titleAt: now })
         return Object.assign({}, row, { title })
       } catch (error) {
         const message = errorText(error)
@@ -737,19 +768,27 @@ export function apply(ctx) {
         refresh = false
         refreshRates = false
       }
+      let ratesRefreshing = false
       try {
         if (refreshRates) {
           await ensureRates(true)
         } else if (pricingState.fetchedAt > 0 && rateState.fetchedAt > 0) {
           if (!pricingFresh() || !rateFresh()) {
             // Отдаём данные сразу, а устаревшие тарифы/курс обновляем в фоне.
-            void ensureRates(false).catch(() => {})
+            const needsRefresh =
+              (!pricingFresh() && Date.now() >= pricingState.retryAt) ||
+              (!rateFresh() && Date.now() >= rateState.retryAt)
+            if (needsRefresh) {
+              ratesRefreshing = true
+              void ensureRates(false).catch(() => {})
+            }
           }
         } else {
           await ensureRates(false)
         }
         const payload = await requestCollection(refresh)
-        const body = JSON.stringify(payload)
+        const responsePayload = Object.assign({}, payload, { ratesRefreshing })
+        const body = JSON.stringify(responsePayload)
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',
           'content-length': Buffer.byteLength(body),

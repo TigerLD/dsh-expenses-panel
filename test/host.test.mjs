@@ -41,6 +41,7 @@ function createFetchStub() {
 function createPlugin(ctxExtra = {}) {
   const routes = []
   const readCalls = []
+  const titleCalls = []
   const now = Date.now()
 
   const ctx = {
@@ -63,6 +64,7 @@ function createPlugin(ctxExtra = {}) {
         ]
       },
       async readTitleSnapshots(ids) {
+        titleCalls.push(...ids)
         return ids.map((id) => ({
           sessionId: id,
           status: 'fulfilled',
@@ -121,8 +123,16 @@ function createPlugin(ctxExtra = {}) {
               type: 'assistant/message',
               time: WEEKEND,
               data: {
-                message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-pro' } },
+                message: { source: { kind: 'model', provider: 'deepseek-official', model: 'deepseek-v4-pro' } },
                 usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+              },
+            },
+            {
+              type: 'assistant/message',
+              time: WEEKEND,
+              data: {
+                message: { source: { kind: 'model', model: 'deepseek-flash' } },
+                usage: { inputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
               },
             },
           ],
@@ -155,7 +165,7 @@ function createPlugin(ctxExtra = {}) {
     return { response, payload: response.body ? JSON.parse(response.body) : null }
   }
 
-  return { get, call, readCalls }
+  return { get, call, readCalls, titleCalls }
 }
 
 test('тарифы, курс, модели провайдеров и разбивка по периодам', async () => {
@@ -170,6 +180,7 @@ test('тарифы, курс, модели провайдеров и разби�
     assert.equal(payload.pricing.live, true)
     assert.equal(payload.rate.live, true)
     assert.equal(payload.rate.usdRub, 83.3603)
+    assert.equal(payload.ratesRefreshing, false)
     assert.deepEqual(payload.pricing.peakWindowsUtc, [[60, 240], [360, 600]])
     assert.deepEqual(payload.pricing.peakWeekdays, [1, 2, 3, 4, 5])
     assert.ok(typeof payload.timezone === 'string' || payload.timezone === null)
@@ -196,19 +207,26 @@ test('тарифы, курс, модели провайдеров и разби�
     const s2 = payload.sessions.find((row) => row.id === 's2')
     assert.equal(s2.models['deepseek-v4-pro'].offPeak.input, 10, 'суббота должна быть непиком')
     assert.equal(s2.models['deepseek-v4-pro'].peak.input, 0)
+    assert.ok(s2.modelNames.includes('deepseek-v4-pro'), 'deepseek-official — доверенный провайдер')
+    assert.equal(s2.models['unknown-provider::deepseek-flash'].offPeak.input, 5)
+    assert.ok(s2.modelNames.includes('unknown-provider/deepseek-flash'))
 
     // Второй запрос: свежие тарифы и курс не перезапрашиваются, законченная
     // сессия берётся из кеша, активная перечитывается.
     plugin.readCalls.length = 0
+    plugin.titleCalls.length = 0
     state.calls = 0
     await plugin.get('/expenses-panel/data')
     assert.deepEqual(plugin.readCalls, ['s2'])
+    assert.deepEqual(plugin.titleCalls, ['s2'], 'заголовок законченной сессии берётся из кеша')
     assert.equal(state.calls, 0)
 
     // refresh=1 перечитывает журналы, но не тарифы/курс.
     plugin.readCalls.length = 0
+    plugin.titleCalls.length = 0
     await plugin.get('/expenses-panel/data?refresh=1')
     assert.deepEqual(plugin.readCalls, ['s1', 's2'])
+    assert.deepEqual(plugin.titleCalls, ['s1', 's2'], 'ручное обновление перечитывает и заголовки')
     assert.equal(state.calls, 0)
 
     // rates=1 заново запрашивает оба внешних источника.
