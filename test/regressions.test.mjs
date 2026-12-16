@@ -223,3 +223,41 @@ test('refresh=1 и rates=1 ограничены по частоте', async (t) 
     assert.equal(reads, 1)
   })
 })
+
+test('праздничные дни КНР считаются непиковыми', async () => {
+  const holidayTime = Date.UTC(2026, 9, 1, 2, 0, 0) // четверг, День образования КНР (02:00 UTC)
+  const normalTime = Date.UTC(2026, 9, 8, 2, 0, 0) // четверг, уже не праздник (02:00 UTC)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'holiday', createdAt: holidayTime, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'holiday', createdAt: holidayTime },
+      events: [
+        {
+          type: 'assistant/message',
+          time: holidayTime,
+          data: {
+            message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-pro' } },
+            usage: { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+          },
+        },
+        {
+          type: 'assistant/message',
+          time: normalTime,
+          data: {
+            message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-pro' } },
+            usage: { inputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(payload.pricing.peakHolidaysApplied, true)
+    const row = payload.sessions.find((item) => item.id === 'holiday')
+    assert.equal(row.models['deepseek-v4-pro'].peak.input, 200)
+    assert.equal(row.models['deepseek-v4-pro'].offPeak.input, 100)
+  })
+})

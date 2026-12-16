@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       peak: 'пик',
       offPeak: 'непик',
       peakRule: 'Пик: {windows} UTC ({local} по времени сервера) {days}; в остальное время — непик. Праздники КНР не учитываются.',
+      peakRuleWithHolidays: 'Пик: {windows} UTC ({local} по времени сервера) {days}; в остальное время — непик. Праздники КНР (по пекинской дате) — непик.',
       weekdays: 'по будням',
       selectedDays: 'в указанные дни',
       daily: 'ежедневно',
@@ -700,7 +701,8 @@ window.__ModuleLoader__.load({
       else if (days.length === 5 && [1, 2, 3, 4, 5].every((day) => days.indexOf(day) >= 0)) {
         daysLabel = text('weekdays')
       }
-      return text('peakRule', {
+      const ruleKey = pricing && pricing.peakHolidaysApplied ? 'peakRuleWithHolidays' : 'peakRule'
+      return text(ruleKey, {
         windows: textWindows || '—',
         local: localWindows || '—',
         days: daysLabel,

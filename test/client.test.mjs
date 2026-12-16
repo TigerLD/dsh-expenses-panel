@@ -88,6 +88,16 @@ test('форматирование стоимости и времени', () => 
   assert.ok(rule.includes('09:00–13:00'))
   assert.ok(rule.includes('по будням'))
   assert.ok(rule.includes('Праздники КНР не учитываются'))
+  const ruleWithHolidays = helpers.peakRuleText(
+    {
+      peakWindowsUtc: [[60, 240], [360, 600]],
+      peakWeekdays: [1, 2, 3, 4, 5],
+      peakHolidaysApplied: true,
+    },
+    'Europe/Moscow',
+  )
+  assert.ok(ruleWithHolidays.includes('Праздники КНР (по пекинской дате) — непик'))
+  assert.equal(ruleWithHolidays.includes('не учитываются'), false)
 })
 
 test('сопоставление моделей и расчёт стоимости', () => {
