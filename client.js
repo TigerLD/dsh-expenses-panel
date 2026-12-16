@@ -318,7 +318,7 @@ window.__ModuleLoader__.load({
 
     function sessionMeta(row) {
       const parts = []
-      const folder = baseName(row && row.cwd)
+      const folder = row && row.folder ? row.folder : baseName(row && row.cwd)
       if (folder) parts.push(folder)
       const names = row && Array.isArray(row.modelNames) ? row.modelNames : []
       if (names.length) {
@@ -762,7 +762,9 @@ window.__ModuleLoader__.load({
           meta
             ? h('span', {
               className: 'dxp-session-meta',
-              title: row.error ? text('unreadableHint') : row.cwd || '',
+              title: row.error
+                ? text('unreadableHint')
+                : row.folder || baseName(row.cwd) || '',
             }, meta)
             : null,
         ),
@@ -1134,6 +1136,7 @@ window.__ModuleLoader__.load({
         formatTokens,
         modelLabel,
         peakRuleText,
+        sessionMeta,
         text,
       },
     }

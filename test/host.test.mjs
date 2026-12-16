@@ -168,7 +168,9 @@ function createPlugin(ctxExtra = {}) {
   return { get, call, readCalls, titleCalls }
 }
 
-test('тарифы, курс, модели провайдеров и разбивка по периодам', async () => {
+test('тарифы, курс, модели провайдеров и разбивка по периодам', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 12, 0, 0))
   const { state, fetchImpl } = createFetchStub()
   const originalFetch = globalThis.fetch
   globalThis.fetch = fetchImpl
@@ -231,6 +233,7 @@ test('тарифы, курс, модели провайдеров и разби�
 
     // rates=1 заново запрашивает оба внешних источника.
     state.calls = 0
+    t.mock.timers.tick(30 * 1000)
     await plugin.get('/expenses-panel/data?rates=1')
     assert.equal(state.calls, 2)
 
@@ -238,6 +241,7 @@ test('тарифы, курс, модели провайдеров и разби�
     // повторный обычный запрос не ждёт сеть из-за cooldown.
     state.fail = true
     state.calls = 0
+    t.mock.timers.tick(30 * 1000)
     const failed = await plugin.get('/expenses-panel/data?rates=1')
     assert.equal(state.calls, 2)
     assert.equal(failed.payload.pricing.error, 'сеть недоступна')

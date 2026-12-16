@@ -141,3 +141,85 @@ test('исторические события до введения пик/не�
     assert.equal(row.models['before-peak-pricing'].peak.input, 0)
   })
 })
+
+test('ответ не раскрывает полный путь и parentSession, маршрут требует auth', async () => {
+  const fullPath = 'C:\\Users\\Ivan\\secret-project'
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [
+      {
+        header: { id: 'p1', createdAt: ts, cwd: fullPath, parentSession: 'parent-1' },
+        live: false,
+      },
+    ],
+    readSession: () => ({
+      session: { id: 'p1', createdAt: ts, cwd: fullPath, parentSession: 'parent-1' },
+      events: [],
+    }),
+  })
+
+  assert.equal(plugin.routes[0].auth, 'required')
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'p1')
+    assert.equal(row.folder, 'secret-project')
+    assert.equal('cwd' in row, false)
+    assert.equal('parentSession' in row, false)
+    assert.equal(JSON.stringify(payload).includes('C:\\\\Users'), false)
+  })
+})
+
+test('refresh=1 и rates=1 ограничены по частоте', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 12, 0, 0))
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { state, fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'r1', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      return {
+        session: { id: 'r1', createdAt: ts },
+        events: [
+          {
+            type: 'assistant/message',
+            time: ts,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(state.calls, 2)
+
+    state.calls = 0
+    await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(state.calls, 0, 'rates=1 не чаще раза в 30 секунд')
+    t.mock.timers.tick(30 * 1000)
+    await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(state.calls, 2)
+    assert.equal(reads, 1, 'обычные запросы используют законченную сессию из кеша')
+
+    reads = 0
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () => plugin.get('/expenses-panel/data?refresh=1')),
+    )
+    assert.equal(results.length, 20)
+    assert.equal(reads, 1, 'одновременные refresh=1 разделяют одно чтение журнала')
+
+    reads = 0
+    await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(reads, 0, 'повторный refresh=1 в течение 10 секунд отдаёт последний результат')
+    t.mock.timers.tick(10 * 1000)
+    await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(reads, 1)
+  })
+})

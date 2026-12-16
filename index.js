@@ -32,6 +32,8 @@ const ERROR_COOLDOWN_MS = 5 * 60 * 1000
 const TITLE_TTL_MS = 30 * 60 * 1000
 const TITLE_MISSING_TTL_MS = 5 * 60 * 1000
 const MODEL_KEY_SEP = '::'
+const FORCED_REFRESH_MIN_INTERVAL_MS = 10 * 1000
+const FORCED_RATES_MIN_INTERVAL_MS = 30 * 1000
 
 /** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
@@ -94,6 +96,12 @@ function pad(value) {
 function dayKey(time) {
   const date = new Date(typeof time === 'number' && Number.isFinite(time) ? time : Date.now())
   return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+}
+
+function folderName(path) {
+  if (typeof path !== 'string' || !path) return null
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : null
 }
 
 /** Границы локальных суток для быстрой проверки «событие за сегодня». */
@@ -212,8 +220,7 @@ function baseRow(header) {
     id: header.id,
     createdAt,
     lastActiveAt: createdAt,
-    cwd: typeof header.cwd === 'string' ? header.cwd : null,
-    parentSession: header.parentSession || null,
+    folder: folderName(header.cwd),
     origin: header.origin || null,
     input: 0,
     cacheRead: 0,
@@ -511,6 +518,10 @@ export function apply(ctx) {
   let cacheRule = null
   /** Одна общая выборка для одновременных запросов. */
   let shared = null
+  let forcedShared = null
+  let lastForcedAt = 0
+  let lastForcedRatesAt = 0
+  let lastResult = null
 
   let pricingState = {
     data: BASELINE_PRICING,
@@ -751,10 +762,33 @@ export function apply(ctx) {
   }
 
   function requestCollection(force) {
-    if (!force && shared) return shared
-    const run = collect(force).finally(() => {
-      if (shared === run) shared = null
-    })
+    if (force) {
+      if (forcedShared) return forcedShared
+      if (Date.now() - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS && lastResult) {
+        return Promise.resolve(lastResult)
+      }
+      lastForcedAt = Date.now()
+      const run = collect(true)
+        .then((payload) => {
+          lastResult = payload
+          return payload
+        })
+        .finally(() => {
+          if (forcedShared === run) forcedShared = null
+        })
+      forcedShared = run
+      return run
+    }
+    if (shared) return shared
+    if (forcedShared) return forcedShared
+    const run = collect(false)
+      .then((payload) => {
+        lastResult = payload
+        return payload
+      })
+      .finally(() => {
+        if (shared === run) shared = null
+      })
     shared = run
     return run
   }
@@ -762,6 +796,7 @@ export function apply(ctx) {
   const disposeRoute = ctx.webServer.register({
     kind: 'exact',
     path: ROUTE_PATH,
+    auth: 'required',
     async handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         const body = '{"error":"метод не поддерживается"}'
@@ -785,7 +820,10 @@ export function apply(ctx) {
       }
       let ratesRefreshing = false
       try {
-        if (refreshRates) {
+        const now = Date.now()
+        const canForceRates = refreshRates && now - lastForcedRatesAt >= FORCED_RATES_MIN_INTERVAL_MS
+        if (canForceRates) {
+          lastForcedRatesAt = now
           await ensureRates(true)
         } else if (pricingState.fetchedAt > 0 && rateState.fetchedAt > 0) {
           if (!pricingFresh() || !rateFresh()) {

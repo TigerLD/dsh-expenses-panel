@@ -232,3 +232,14 @@ test('агрегация по моделям и периодам', () => {
   )
   assert.deepEqual(missing, ['our-free-model/deepseek-flash'])
 })
+
+test('метаданные сессии показывают только имя папки', () => {
+  assert.equal(
+    helpers.sessionMeta({ folder: 'secret-project', modelNames: ['deepseek-flash'] }),
+    'secret-project · deepseek-flash',
+  )
+  assert.equal(
+    helpers.sessionMeta({ cwd: 'C:\\Users\\Ivan\\secret-project', modelNames: [] }),
+    'secret-project',
+  )
+})
