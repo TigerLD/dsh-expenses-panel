@@ -31,7 +31,7 @@ window.__ModuleLoader__.load({
       refresh: 'Обновить',
       refreshRates: 'Запросить курс и цены',
       ratesButtonTitle: 'Заново получить тарифы DeepSeek и курс доллара ЦБ РФ',
-      ratesHint: 'Тарифы DeepSeek и курс ЦБ подтягиваются автоматически; кнопка запрашивает их заново.',
+      ratesHint: 'Данные обновляются автоматически; кнопки перечитывают журналы или заново запрашивают тарифы и курс.',
       loading: 'Считаем сессии…',
       refreshing: 'Обновляем…',
       loadError: 'Не удалось загрузить отчёт по расходам.',
@@ -61,7 +61,9 @@ window.__ModuleLoader__.load({
       createdLabel: 'Создана:',
       panelError: 'Не удалось отобразить панель расходов.',
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
-      missingPrices: 'Стоимость неполная: нет цены для моделей {models} (отмечено *).',
+      missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
+      unreadableHint: 'Журнал сессии не удалось прочитать. Подробности — в логе Harness.',
+      timezoneNote: 'Даты и время в панели — по часовому поясу сервера.',
       inputBreakdown: 'Без кэша: {miss}; из кэша: {hit}; запись в кэш: {write}',
       colInputTitle: 'Входные токены: без кэша, из кэша и запись в кэш',
       costNote: 'Оценка: токены × тариф DeepSeek × курс ЦБ; вход с кэшем и без кэша считается по разным ценам.',
@@ -83,7 +85,7 @@ window.__ModuleLoader__.load({
       colOutputPrice: 'Выход',
       peak: 'пик',
       offPeak: 'непик',
-      peakRule: 'Пик: {windows} UTC ({local} по местному времени) {days}; в остальное время — непик. Праздники КНР не учитываются.',
+      peakRule: 'Пик: {windows} UTC ({local} по времени сервера) {days}; в остальное время — непик. Праздники КНР не учитываются.',
       weekdays: 'по будням',
       selectedDays: 'в указанные дни',
       daily: 'ежедневно',
@@ -126,11 +128,12 @@ window.__ModuleLoader__.load({
 
     // Форматтеры Intl создаются один раз на вкладку: они дорогие при создании.
     let countFormatter = null
-    let dayFormatter = null
-    let clockFormatter = null
     let usdFormatter = null
     let rateFormatter = null
     const rubFormatters = {}
+    const dayFormatters = new Map()
+    const clockFormatters = new Map()
+    const dayKeyFormatters = new Map()
 
     function formatTokens(value) {
       const number = count(value)
@@ -192,37 +195,112 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function formatDay(time) {
+    function createDayFormatter(timeZone) {
+      const options = { day: 'numeric', month: 'short', year: 'numeric' }
+      if (timeZone) {
+        try {
+          return new Intl.DateTimeFormat(NUMBER_LOCALE, Object.assign({}, options, { timeZone }))
+        } catch (error) {
+          /* неизвестный часовой пояс — используем локальный */
+        }
+      }
+      try {
+        return new Intl.DateTimeFormat(NUMBER_LOCALE, options)
+      } catch (error) {
+        return false
+      }
+    }
+
+    function dayFormatterFor(timeZone) {
+      const key = timeZone || ''
+      let formatter = dayFormatters.get(key)
+      if (formatter === undefined) {
+        formatter = createDayFormatter(timeZone)
+        dayFormatters.set(key, formatter)
+      }
+      return formatter
+    }
+
+    function formatDay(time, timeZone) {
       const date = new Date(count(time))
       if (Number.isNaN(date.getTime())) return '—'
       try {
-        if (dayFormatter === null) {
-          dayFormatter = new Intl.DateTimeFormat(NUMBER_LOCALE, {
-            day: 'numeric',
-            month: 'short',
-            year: 'numeric',
-          })
-        }
-        return dayFormatter.format(date)
+        const formatter = dayFormatterFor(timeZone)
+        return formatter ? formatter.format(date) : date.toISOString().slice(0, 10)
       } catch (error) {
         return date.toISOString().slice(0, 10)
       }
     }
 
-    function formatClock(time) {
+    function createClockFormatter(timeZone) {
+      const options = { hour: '2-digit', minute: '2-digit' }
+      if (timeZone) {
+        try {
+          return new Intl.DateTimeFormat(NUMBER_LOCALE, Object.assign({}, options, { timeZone }))
+        } catch (error) {
+          /* неизвестный часовой пояс — используем локальный */
+        }
+      }
+      try {
+        return new Intl.DateTimeFormat(NUMBER_LOCALE, options)
+      } catch (error) {
+        return false
+      }
+    }
+
+    function clockFormatterFor(timeZone) {
+      const key = timeZone || ''
+      let formatter = clockFormatters.get(key)
+      if (formatter === undefined) {
+        formatter = createClockFormatter(timeZone)
+        clockFormatters.set(key, formatter)
+      }
+      return formatter
+    }
+
+    function formatClock(time, timeZone) {
       const date = new Date(count(time))
       if (Number.isNaN(date.getTime())) return ''
       try {
-        if (clockFormatter === null) {
-          clockFormatter = new Intl.DateTimeFormat(NUMBER_LOCALE, {
-            hour: '2-digit',
-            minute: '2-digit',
-          })
-        }
-        return clockFormatter.format(date)
+        const formatter = clockFormatterFor(timeZone)
+        return formatter ? formatter.format(date) : ''
       } catch (error) {
         return ''
       }
+    }
+
+    function dayKeyInZone(timeZone) {
+      const now = new Date()
+      const key = timeZone || ''
+      let formatter = dayKeyFormatters.get(key)
+      if (formatter === undefined) {
+        try {
+          formatter = new Intl.DateTimeFormat(NUMBER_LOCALE, {
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+            ...(timeZone ? { timeZone } : {}),
+          })
+        } catch (error) {
+          formatter = false
+        }
+        dayKeyFormatters.set(key, formatter)
+      }
+      if (formatter) {
+        try {
+          const parts = formatter.formatToParts(now)
+          const values = {}
+          for (const part of parts) {
+            if (part.type === 'year' || part.type === 'month' || part.type === 'day') values[part.type] = part.value
+          }
+          if (values.year && values.month && values.day) {
+            return values.year + '-' + values.month + '-' + values.day
+          }
+        } catch (error) {
+          /* переходим к локальной дате */
+        }
+      }
+      return now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate())
     }
 
     function baseName(path) {
@@ -317,6 +395,9 @@ window.__ModuleLoader__.load({
       if (!models) return null
       const raw = String(modelName || '').trim().toLowerCase()
       if (!raw) return null
+      // Провайдеры, не являющиеся прямыми DeepSeek, получают ключ с разделителем
+      // `::`; их модели официальными тарифами не оцениваются.
+      if (raw.indexOf('::') >= 0) return null
       if (models[raw]) return models[raw]
       const short = raw.indexOf('/') >= 0 ? raw.slice(raw.lastIndexOf('/') + 1) : raw
       if (models[short]) return models[short]
@@ -331,6 +412,13 @@ window.__ModuleLoader__.load({
       return null
     }
 
+    function modelLabel(key) {
+      const value = String(key || '')
+      const index = value.indexOf('::')
+      if (index < 0) return value
+      return value.slice(0, index) + '/' + value.slice(index + 2)
+    }
+
     function costOfUsage(groups, pricing, usdRub) {
       const result = { rub: 0, missing: [] }
       if (!groups) return result
@@ -342,7 +430,7 @@ window.__ModuleLoader__.load({
         if (!hasTokens(byRate.peak) && !hasTokens(byRate.offPeak)) continue
         const price = findModelPricing(model, priceModels)
         if (!price) {
-          result.missing.push(model)
+          result.missing.push(modelLabel(model))
           continue
         }
         let usd = 0
@@ -370,7 +458,7 @@ window.__ModuleLoader__.load({
           const byRate = groups[model]
           if (!byRate) continue
           if (!hasTokens(byRate.peak) && !hasTokens(byRate.offPeak)) continue
-          if (!findModelPricing(model, priceModels)) missing.add(model)
+          if (!findModelPricing(model, priceModels)) missing.add(modelLabel(model))
         }
       }
       return Array.from(missing)
@@ -455,11 +543,15 @@ window.__ModuleLoader__.load({
         setRequest((previous) => ({ id: previous.id + 1, logs: true, rates: false }))
       }, [])
 
+      const refreshData = React.useCallback(() => {
+        setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
+      }, [])
+
       const refreshRates = React.useCallback(() => {
         setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: true }))
       }, [])
 
-      return { state, refreshLogs, refreshRates }
+      return { state, refreshLogs, refreshData, refreshRates }
     }
 
     function Metric(props) {
@@ -515,7 +607,8 @@ window.__ModuleLoader__.load({
 
       let pricesText
       if (pricing.fetchedAt) {
-        const when = formatDay(pricing.fetchedAt) + ', ' + formatClock(pricing.fetchedAt)
+        const when =
+          formatDay(pricing.fetchedAt, props.timeZone) + ', ' + formatClock(pricing.fetchedAt, props.timeZone)
         pricesText = text(pricing.live ? 'pricesLineUpdated' : 'pricesLineStale', { when })
       } else {
         pricesText = text('pricesLineBuiltin')
@@ -544,8 +637,11 @@ window.__ModuleLoader__.load({
         failureText
           ? h('div', { className: 'dxp-rates-error', role: 'status' }, failureText)
           : null,
-        h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing)),
+        h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing, props.timeZone)),
         h('div', { className: 'dxp-rates-note' }, text('costNote')),
+        props.timeZone
+          ? h('div', { className: 'dxp-rates-note' }, text('timezoneNote'))
+          : null,
       )
     }
 
@@ -554,7 +650,7 @@ window.__ModuleLoader__.load({
       return pad(Math.floor(total / 60) % 24) + ':' + pad(total % 60)
     }
 
-    function formatLocalMinutes(minutes) {
+    function formatLocalMinutes(minutes, timeZone) {
       const now = new Date()
       const date = new Date(
         Date.UTC(
@@ -565,10 +661,10 @@ window.__ModuleLoader__.load({
           Math.round(count(minutes)),
         ),
       )
-      return formatClock(date.getTime())
+      return formatClock(date.getTime(), timeZone)
     }
 
-    function peakRuleText(pricing) {
+    function peakRuleText(pricing, timeZone) {
       const windows = pricing && Array.isArray(pricing.peakWindowsUtc) ? pricing.peakWindowsUtc : []
       const textWindows = windows
         .map((window) =>
@@ -581,7 +677,7 @@ window.__ModuleLoader__.load({
       const localWindows = windows
         .map((window) =>
           Array.isArray(window) && window.length >= 2
-            ? formatLocalMinutes(window[0]) + '–' + formatLocalMinutes(window[1])
+            ? formatLocalMinutes(window[0], timeZone) + '–' + formatLocalMinutes(window[1], timeZone)
             : '',
         )
         .filter(Boolean)
@@ -632,13 +728,14 @@ window.__ModuleLoader__.load({
               )
             })),
           ),
-          h('p', { className: 'dxp-tariff-note' }, peakRuleText(pricing)),
+          h('p', { className: 'dxp-tariff-note' }, peakRuleText(pricing, props.timeZone)),
         ),
       )
     }
 
     const Row = React.memo(function Row(props) {
       const row = props.row
+      const timeZone = props.timeZone
       const failed = Boolean(row.error)
       const activeAt = count(row.lastActiveAt) || count(row.createdAt)
       const cost = costOfUsage(row.models, props.pricing, props.usdRub)
@@ -655,17 +752,17 @@ window.__ModuleLoader__.load({
           meta
             ? h('span', {
               className: 'dxp-session-meta',
-              title: row.error || row.cwd || '',
+              title: row.error ? text('unreadableHint') : row.cwd || '',
             }, meta)
             : null,
         ),
         h('td', {
           title: count(row.createdAt)
-            ? text('createdLabel') + ' ' + formatDay(row.createdAt)
+            ? text('createdLabel') + ' ' + formatDay(row.createdAt, timeZone)
             : undefined,
         },
-          h('span', { className: 'dxp-date' }, formatDay(activeAt)),
-          h('span', { className: 'dxp-date-time' }, formatClock(activeAt)),
+          h('span', { className: 'dxp-date' }, formatDay(activeAt, timeZone)),
+          h('span', { className: 'dxp-date-time' }, formatClock(activeAt, timeZone)),
         ),
         h('td', {
           className: 'dxp-num',
@@ -693,6 +790,8 @@ window.__ModuleLoader__.load({
       const pricing = data ? data.pricing : null
       const rate = data ? data.rate : null
       const usdRub = count(rate && rate.usdRub)
+      const timeZone = data && typeof data.timezone === 'string' && data.timezone ? data.timezone : undefined
+      const generatedAt = data ? count(data.generatedAt) : 0
 
       const allTotals = React.useMemo(() => aggregateRows(rows, (row) => row), [rows])
       const todayTotals = React.useMemo(() => aggregateRows(rows, (row) => row.today), [rows])
@@ -702,6 +801,50 @@ window.__ModuleLoader__.load({
       )
       const missingModels = React.useMemo(() => collectMissingModels(rows, pricing), [rows, pricing])
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
+
+      const busyRef = React.useRef(false)
+      busyRef.current = busy
+      const generatedAtRef = React.useRef(0)
+      generatedAtRef.current = generatedAt
+
+      // Автообновление: при возврате фокуса/вкладки и раз в 15 минут, пока
+      // панель открыта и видима. Это подхватывает и обновление тарифов/курса.
+      React.useEffect(() => {
+        if (typeof window === 'undefined' || typeof document === 'undefined') return undefined
+        const maybeRefresh = (minAgeMs) => {
+          if (busyRef.current) return
+          if (Date.now() - generatedAtRef.current < minAgeMs) return
+          stats.refreshData()
+        }
+        const interval = window.setInterval(() => {
+          if (document.visibilityState === 'visible') maybeRefresh(60 * 1000)
+        }, 15 * 60 * 1000)
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') maybeRefresh(30 * 1000)
+        }
+        const onFocus = () => maybeRefresh(30 * 1000)
+        document.addEventListener('visibilitychange', onVisibility)
+        window.addEventListener('focus', onFocus)
+        return () => {
+          window.clearInterval(interval)
+          document.removeEventListener('visibilitychange', onVisibility)
+          window.removeEventListener('focus', onFocus)
+        }
+      }, [stats.refreshData])
+
+      // Смена суток по часовому поясу сервера: пересчитываем карточку «Сегодня».
+      React.useEffect(() => {
+        if (typeof window === 'undefined') return undefined
+        let lastDay = dayKeyInZone(timeZone)
+        const check = () => {
+          const day = dayKeyInZone(timeZone)
+          if (day === lastDay) return
+          lastDay = day
+          if (!busyRef.current) stats.refreshData()
+        }
+        const timer = window.setInterval(check, 60 * 1000)
+        return () => window.clearInterval(timer)
+      }, [stats.refreshData, timeZone])
 
       const cards = data
         ? h('div', { className: 'dxp-cards' },
@@ -745,6 +888,7 @@ window.__ModuleLoader__.load({
             row,
             pricing,
             usdRub,
+            timeZone,
           }))),
         )
         : null
@@ -757,10 +901,12 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'dxp-notice', role: 'status' }, text('loading'))
         : null
 
-      const generatedAt = data ? count(data.generatedAt) : 0
       const footer = data && generatedAt > 0
         ? h('div', { className: 'dxp-foot' },
-          h('span', null, text('generated') + ' ' + formatDay(generatedAt) + ', ' + formatClock(generatedAt)),
+          h('span', null,
+            text('generated') + ' ' +
+              formatDay(generatedAt, timeZone) + ', ' + formatClock(generatedAt, timeZone),
+          ),
         )
         : null
 
@@ -793,8 +939,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dxp-body' },
           h('div', { className: 'dxp-inner' },
             banner,
-            data ? h(SourceInfo, { pricing, rate }) : null,
-            data ? h(TariffDetails, { pricing }) : null,
+            data ? h(SourceInfo, { pricing, rate, timeZone }) : null,
+            data ? h(TariffDetails, { pricing, timeZone }) : null,
             cards,
             missingNotice,
             partial,
@@ -862,7 +1008,7 @@ window.__ModuleLoader__.load({
       '.dxp-tariff-model{white-space:nowrap;color:var(--dsw-alias-label-primary)}',
       '.dxp-tariff-rate{display:block;white-space:nowrap;font-variant-numeric:tabular-nums}',
       '.dxp-tariff-note{margin:8px 0 0;font-size:11px;color:var(--dsw-alias-label-secondary)}',
-      '.dxp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-bottom:18px}',
+      '.dxp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:18px}',
       '.dxp-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:13px 15px 15px}',
       '.dxp-card-title{margin:0 0 10px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}',
       '.dxp-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:10px 12px}',

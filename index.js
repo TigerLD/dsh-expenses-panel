@@ -27,7 +27,9 @@ const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
 const PRICING_TTL_MS = 6 * 60 * 60 * 1000
 const RATE_TTL_MS = 60 * 60 * 1000
 const FETCH_TIMEOUT_MS = 6000
+const MAX_FETCH_BYTES = 2 * 1024 * 1024
 const ERROR_COOLDOWN_MS = 5 * 60 * 1000
+const MODEL_KEY_SEP = '::'
 
 /** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
@@ -79,6 +81,15 @@ function localDayBounds(time) {
   const end = new Date(start.getTime())
   end.setDate(end.getDate() + 1)
   return { start: start.getTime(), end: end.getTime() }
+}
+
+function hostTimeZone() {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    return typeof zone === 'string' && zone ? zone : null
+  } catch (error) {
+    return null
+  }
 }
 
 function toCount(value) {
@@ -136,14 +147,41 @@ function isPeakTime(time, pricing) {
   return false
 }
 
-/** Модель берётся из источника сообщения ассистента. */
+/** Модель и провайдер берутся из источника сообщения ассистента. */
 function eventModel(event) {
   const message = event && event.data && event.data.message
   const source = message && message.source
-  if (source && typeof source.model === 'string' && source.model.trim()) {
-    return source.model.trim().toLowerCase()
-  }
-  return 'unknown'
+  const model =
+    source && typeof source.model === 'string' && source.model.trim()
+      ? source.model.trim().toLowerCase()
+      : 'unknown'
+  const provider =
+    source && typeof source.provider === 'string' && source.provider.trim()
+      ? source.provider.trim().toLowerCase()
+      : ''
+  return { provider, model }
+}
+
+/**
+ * Официальные тарифы DeepSeek применимы к прямым провайдерам DeepSeek.
+ * Для остальных провайдеров провайдер входит в ключ, поэтому клиент не
+ * сопоставит такую модель с тарифами DeepSeek.
+ */
+function isDirectDeepSeekProvider(provider) {
+  if (!provider) return true
+  return provider === 'deepseek' || provider.indexOf('deepseek-') === 0 || provider.indexOf('deepseek_') === 0
+}
+
+function modelKey(info) {
+  if (info.model === 'unknown' && !info.provider) return info.model
+  if (!info.provider || isDirectDeepSeekProvider(info.provider)) return info.model
+  return info.provider + MODEL_KEY_SEP + info.model
+}
+
+function modelDisplayName(info) {
+  if (info.model === 'unknown') return info.model
+  if (!info.provider || isDirectDeepSeekProvider(info.provider)) return info.model
+  return info.provider + '/' + info.model
 }
 
 /** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
@@ -193,10 +231,11 @@ function foldSession(header, events, context) {
     row.requests += 1
     if (isToday) today.requests += 1
 
-    const model = eventModel(event)
-    if (model !== 'unknown' && !seenModels.has(model)) {
+    const info = eventModel(event)
+    const model = modelKey(info)
+    if (info.model !== 'unknown' && !seenModels.has(model)) {
       seenModels.add(model)
-      row.modelNames.push(model)
+      row.modelNames.push(modelDisplayName(info))
     }
 
     const data = event.data || null
@@ -381,12 +420,47 @@ function parseCbrXml(text) {
   const valueMatch = /<Value>\s*([0-9.,]+)\s*<\/Value>/i.exec(usd)
   const nominal = nominalMatch ? Number(nominalMatch[1]) : 1
   const value = valueMatch ? parseDecimal(valueMatch[1]) : null
-  if (value == null || !(nominal > 0)) throw new Error('не удалось разобрать курс USD')
+  if (value == null || !(value > 0) || !(nominal > 0)) throw new Error('не удалось разобрать курс USD')
   return {
     usdRub: value / nominal,
     date: dateMatch ? dateMatch[1] : '',
     source: RATE_URL,
   }
+}
+
+async function readLimitedBody(response) {
+  if (!response.body || typeof response.body.getReader !== 'function') {
+    const buffer = Buffer.from(await response.arrayBuffer())
+    if (buffer.length > MAX_FETCH_BYTES) throw new Error('ответ слишком большой')
+    return buffer
+  }
+  const reader = response.body.getReader()
+  const chunks = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      const chunk = Buffer.from(value)
+      total += chunk.length
+      if (total > MAX_FETCH_BYTES) {
+        try {
+          await reader.cancel()
+        } catch (error) {
+          /* поток уже закрыт */
+        }
+        throw new Error('ответ слишком большой')
+      }
+      chunks.push(chunk)
+    }
+  } finally {
+    try {
+      reader.releaseLock?.()
+    } catch (error) {
+      /* освобождение блокировки не должно скрывать исходную ошибку */
+    }
+  }
+  return Buffer.concat(chunks)
 }
 
 async function fetchBytes(url) {
@@ -402,7 +476,7 @@ async function fetchBytes(url) {
       signal: controller.signal,
     })
     if (!response.ok) throw new Error('HTTP ' + response.status)
-    return Buffer.from(await response.arrayBuffer())
+    return await readLimitedBody(response)
   } finally {
     clearTimeout(timer)
   }
@@ -433,11 +507,17 @@ export function apply(ctx) {
   let pricingPromise = null
   let ratePromise = null
 
+  function pricingFresh() {
+    return pricingState.fetchedAt > 0 && Date.now() - pricingState.fetchedAt < PRICING_TTL_MS
+  }
+
+  function rateFresh() {
+    return rateState.fetchedAt > 0 && Date.now() - rateState.fetchedAt < RATE_TTL_MS
+  }
+
   function loadPricing(force) {
     if (!force && Date.now() < pricingState.retryAt) return Promise.resolve(pricingState)
-    if (!force && pricingState.fetchedAt > 0 && Date.now() - pricingState.fetchedAt < PRICING_TTL_MS) {
-      return Promise.resolve(pricingState)
-    }
+    if (!force && pricingFresh()) return Promise.resolve(pricingState)
     if (pricingPromise) return pricingPromise
     const run = (async () => {
       try {
@@ -474,9 +554,7 @@ export function apply(ctx) {
 
   function loadRate(force) {
     if (!force && Date.now() < rateState.retryAt) return Promise.resolve(rateState)
-    if (!force && rateState.fetchedAt > 0 && Date.now() - rateState.fetchedAt < RATE_TTL_MS) {
-      return Promise.resolve(rateState)
-    }
+    if (!force && rateFresh()) return Promise.resolve(rateState)
     if (ratePromise) return ratePromise
     const run = (async () => {
       try {
@@ -619,6 +697,7 @@ export function apply(ctx) {
     return {
       generatedAt: now,
       today: todayKey,
+      timezone: hostTimeZone(),
       sessions,
       pricing: pricingPayload(),
       rate: ratePayload(),
@@ -659,7 +738,16 @@ export function apply(ctx) {
         refreshRates = false
       }
       try {
-        await ensureRates(refreshRates)
+        if (refreshRates) {
+          await ensureRates(true)
+        } else if (pricingState.fetchedAt > 0 && rateState.fetchedAt > 0) {
+          if (!pricingFresh() || !rateFresh()) {
+            // Отдаём данные сразу, а устаревшие тарифы/курс обновляем в фоне.
+            void ensureRates(false).catch(() => {})
+          }
+        } else {
+          await ensureRates(false)
+        }
         const payload = await requestCollection(refresh)
         const body = JSON.stringify(payload)
         res.writeHead(200, {
