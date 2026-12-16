@@ -58,6 +58,7 @@ window.__ModuleLoader__.load({
       subagent: 'подагент',
       unknownModel: 'модель неизвестна',
       legacyTariffGroup: 'до введения пик/непик',
+      historicalTariffLabel: '{model} (тариф с {date})',
       generated: 'Обновлено',
       createdLabel: 'Создана:',
       panelError: 'Не удалось отобразить панель расходов.',
@@ -398,13 +399,14 @@ window.__ModuleLoader__.load({
       if (!models) return null
       const raw = String(modelName || '').trim().toLowerCase()
       if (!raw) return null
+      if (raw.indexOf('@') >= 0) return models[raw] || null
       // Провайдеры, не являющиеся прямыми DeepSeek, получают ключ с разделителем
       // `::`; их модели официальными тарифами не оцениваются.
       if (raw.indexOf('::') >= 0) return null
       if (models[raw]) return models[raw]
       const short = raw.indexOf('/') >= 0 ? raw.slice(raw.lastIndexOf('/') + 1) : raw
       if (models[short]) return models[short]
-      const keys = Object.keys(models)
+      const keys = Object.keys(models).filter((item) => item.indexOf('@') < 0)
       if (short.indexOf('deepseek') === 0) {
         if (/(^|[-_.])flash($|[-_.0-9])/.test(short)) {
           const key = keys.find((item) => item.indexOf('flash') >= 0)
@@ -421,6 +423,12 @@ window.__ModuleLoader__.load({
     function modelLabel(key) {
       const value = String(key || '')
       if (value === 'before-peak-pricing') return text('legacyTariffGroup')
+      const at = value.indexOf('@')
+      if (at > 0) {
+        const parts = value.slice(at + 1).split('-')
+        const date = parts.length === 3 ? parts[2] + '.' + parts[1] + '.' + parts[0] : value.slice(at + 1)
+        return text('historicalTariffLabel', { model: value.slice(0, at), date })
+      }
       const index = value.indexOf('::')
       if (index < 0) return value
       return value.slice(0, index) + '/' + value.slice(index + 2)
@@ -739,7 +747,7 @@ window.__ModuleLoader__.load({
             h('tbody', null, models.map((model) => {
               const price = pricing.models[model]
               return h('tr', { key: model },
-                h('td', { className: 'dxp-tariff-model' }, model),
+                h('td', { className: 'dxp-tariff-model' }, modelLabel(model)),
                 h(RateCell, { rates: price.cacheHit }),
                 h(RateCell, { rates: price.cacheMiss }),
                 h(RateCell, { rates: price.output }),

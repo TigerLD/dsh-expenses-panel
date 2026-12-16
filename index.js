@@ -68,11 +68,33 @@ const CN_HOLIDAYS = new Set([
  */
 const PEAK_PRICING_START_UTC = Date.UTC(2026, 7, 16, 16, 0, 0)
 /**
- * Расширяемая история тарифов: [{ effectiveFromUtc, models }].
- * TODO: заполнить подтверждёнными значениями; цены Flash менялись
- * с 04:00 UTC 10.09.2026 (https://api-docs.deepseek.com/news/news260910.md).
+ * После этой даты действует живая таблица со страницы цен
+ * (https://api-docs.deepseek.com/news/news260910.md).
  */
-const TARIFF_HISTORY = []
+const CURRENT_TARIFF_START_UTC = Date.UTC(2026, 8, 10, 4, 0, 0)
+/**
+ * Расширяемая история тарифов: [{ effectiveFromUtc, models }].
+ * Значения за 16.08–10.09.2026 — допущение: взяты из старой версии страницы
+ * цен и новостей DeepSeek; официальный архив страницы на момент проверки
+ * был недоступен. После 10.09.2026 04:00 UTC действует живая таблица.
+ */
+const TARIFF_HISTORY = [
+  {
+    effectiveFromUtc: PEAK_PRICING_START_UTC,
+    models: {
+      'deepseek-v4-flash': {
+        cacheHit: { peak: 0.014, offPeak: 0.007 },
+        cacheMiss: { peak: 0.44, offPeak: 0.22 },
+        output: { peak: 1.32, offPeak: 0.66 },
+      },
+      'deepseek-v4-pro': {
+        cacheHit: { peak: 0.044, offPeak: 0.022 },
+        cacheMiss: { peak: 1.32, offPeak: 0.66 },
+        output: { peak: 3.96, offPeak: 1.98 },
+      },
+    },
+  },
+]
 const BEFORE_PEAK_GROUP = 'before-peak-pricing'
 /**
  * Официальные провайдеры DeepSeek: только их запросы тарифицируются по
@@ -259,6 +281,31 @@ function modelDisplayName(info) {
   return (info.provider || UNKNOWN_PROVIDER) + '/' + info.model
 }
 
+function tariffHistoryFor(time) {
+  if (time >= CURRENT_TARIFF_START_UTC) return null
+  let found = null
+  for (const entry of TARIFF_HISTORY) {
+    if (entry.effectiveFromUtc <= time) found = entry
+  }
+  return found
+}
+
+function historicalModelMatch(model, models) {
+  if (models[model]) return model
+  const names = Object.keys(models)
+  if (/(^|[-_.])flash($|[-_.0-9])/.test(model)) {
+    return names.find((name) => /(^|[-_.])flash($|[-_.0-9])/.test(name)) || null
+  }
+  if (/(^|[-_.])pro($|[-_.0-9])/.test(model)) {
+    return names.find((name) => /(^|[-_.])pro($|[-_.0-9])/.test(name)) || null
+  }
+  return null
+}
+
+function historicalTariffKey(model, effectiveFromUtc) {
+  return model + '@' + new Date(effectiveFromUtc).toISOString().slice(0, 10)
+}
+
 /** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
 function baseRow(header) {
   const createdAt =
@@ -322,9 +369,16 @@ function foldSession(header, events, context) {
     if (!hasTokens(tokens)) continue
 
     addTokens(row, tokens)
-    const historical = time < PEAK_PRICING_START_UTC
-    const usageGroup = historical ? BEFORE_PEAK_GROUP : model
-    const rateKey = historical ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
+    const beforePeakPricing = time < PEAK_PRICING_START_UTC
+    let usageGroup = beforePeakPricing ? BEFORE_PEAK_GROUP : model
+    if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider)) {
+      const period = tariffHistoryFor(time)
+      if (period) {
+        const matched = historicalModelMatch(info.model, period.models)
+        usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
+      }
+    }
+    const rateKey = beforePeakPricing ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
     addModelUsage(row.models, usageGroup, rateKey, tokens)
     if (isToday) {
       addTokens(today, tokens)
@@ -680,12 +734,18 @@ export function apply(ctx) {
   }
 
   function pricingPayload() {
+    const models = Object.assign({}, pricingState.data.models)
+    for (const entry of TARIFF_HISTORY) {
+      for (const name of Object.keys(entry.models)) {
+        models[historicalTariffKey(name, entry.effectiveFromUtc)] = entry.models[name]
+      }
+    }
     return {
       source: pricingState.data.source,
       fetchedAt: pricingState.fetchedAt || null,
       live: pricingState.live,
       error: pricingState.error,
-      models: pricingState.data.models,
+      models,
       peakWindowsUtc: pricingState.data.peakWindowsUtc,
       peakWeekdays: pricingState.data.peakWeekdays,
       peakHolidaysApplied: CN_HOLIDAYS.size > 0,

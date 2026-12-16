@@ -156,6 +156,41 @@ test('сопоставление моделей и расчёт стоимост
   assert.deepEqual(historicalCost.missing, ['до введения пик/непик'])
 })
 
+test('стоимость считается по тарифу периода и модели', () => {
+  const models = {
+    ...PRICING.models,
+    'deepseek-v4-flash@2026-08-16': {
+      cacheHit: { peak: 0.014, offPeak: 0.007 },
+      cacheMiss: { peak: 0.44, offPeak: 0.22 },
+      output: { peak: 1.32, offPeak: 0.66 },
+    },
+  }
+  assert.equal(
+    helpers.findModelPricing('deepseek-v4-flash@2026-08-16', models),
+    models['deepseek-v4-flash@2026-08-16'],
+  )
+  assert.equal(helpers.findModelPricing('deepseek-v4-flash', models), models['deepseek-flash'])
+  assert.equal(
+    helpers.modelLabel('deepseek-v4-flash@2026-08-16'),
+    'deepseek-v4-flash (тариф с 16.08.2026)',
+  )
+
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const groups = {
+    'deepseek-v4-flash@2026-08-16': {
+      peak: { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 0 },
+    },
+    'deepseek-v4-flash': {
+      peak: { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: zero,
+    },
+  }
+  const cost = helpers.costOfUsage(groups, { models }, 100)
+  assert.equal(cost.rub, 96) // 0.44 + 0.22 + 0.30 = 0.96 USD при курсе 100
+  assert.deepEqual(cost.missing, [])
+})
+
 test('агрегация по моделям и периодам', () => {
   const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
   const rows = [

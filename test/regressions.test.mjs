@@ -142,6 +142,49 @@ test('исторические события до введения пик/не�
   })
 })
 
+test('тарифы 16.08–10.09.2026 выбираются по периоду события', async () => {
+  const offPeakTime = Date.UTC(2026, 8, 1, 5, 0, 0) // 01.09.2026 05:00 UTC — непик
+  const peakTime = Date.UTC(2026, 8, 1, 2, 0, 0) // 01.09.2026 02:00 UTC — пик
+  const currentTime = Date.UTC(2026, 8, 11, 2, 0, 0) // 11.09.2026 02:00 UTC — после смены цен
+  const { fetchImpl } = createFetchStub()
+  const usage = { inputTokens: 1000000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }
+  const event = (time) => ({
+    type: 'assistant/message',
+    time,
+    data: {
+      message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-flash' } },
+      usage,
+    },
+  })
+  const plugin = createHarness({
+    records: [{ header: { id: 'tariff-period', createdAt: offPeakTime, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'tariff-period', createdAt: offPeakTime },
+      events: [event(offPeakTime), event(peakTime), event(currentTime)],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'tariff-period')
+    const historical = row.models['deepseek-v4-flash@2026-08-16']
+    assert.ok(historical, 'события 1.09.2026 должны попасть в исторический период')
+    assert.equal(historical.offPeak.input, 1000000)
+    assert.equal(historical.peak.input, 1000000)
+    const current = row.models['deepseek-v4-flash']
+    assert.ok(current, 'событие 11.09.2026 должно попасть в текущий период')
+    assert.equal(current.peak.input, 1000000)
+    assert.equal(current.offPeak.input, 0)
+
+    const models = payload.pricing.models
+    assert.equal(models['deepseek-v4-flash@2026-08-16'].cacheMiss.peak, 0.44)
+    assert.equal(models['deepseek-v4-flash@2026-08-16'].cacheMiss.offPeak, 0.22)
+    assert.equal(models['deepseek-v4-flash@2026-08-16'].cacheHit.peak, 0.014)
+    assert.equal(models['deepseek-v4-flash@2026-08-16'].output.peak, 1.32)
+    assert.equal(models['deepseek-v4-pro@2026-08-16'].cacheMiss.offPeak, 0.66)
+  })
+})
+
 test('ответ не раскрывает полный путь и parentSession', async () => {
   const fullPath = 'C:\\Users\\Ivan\\secret-project'
   const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
