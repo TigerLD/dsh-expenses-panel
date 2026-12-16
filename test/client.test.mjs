@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
 let captured = null
 
@@ -39,6 +40,9 @@ const plugin = captured.factory((name) => {
 })
 const helpers = plugin.__test
 assert.ok(helpers, 'клиент должен экспортировать __test')
+const packageVersion = JSON.parse(
+  readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+).version
 
 const PRICING = {
   models: {
@@ -98,6 +102,10 @@ test('форматирование стоимости и времени', () => 
   )
   assert.ok(ruleWithHolidays.includes('Праздники КНР (по пекинской дате) — непик'))
   assert.equal(ruleWithHolidays.includes('не учитываются'), false)
+})
+
+test('в названии панели указана версия плагина', () => {
+  assert.equal(helpers.titleWithVersion('Расходы'), `Расходы (${packageVersion})`)
 })
 
 test('сопоставление моделей и расчёт стоимости', () => {

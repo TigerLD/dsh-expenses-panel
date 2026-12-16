@@ -19,6 +19,8 @@ window.__ModuleLoader__.load({
     const PANEL_KEY = 'expenses-panel'
     const DATA_URL = '/expenses-panel/data'
     const NUMBER_LOCALE = 'ru-RU'
+    /** Должна совпадать с version в package.json — это проверяется тестом. */
+    const PLUGIN_VERSION = '1.0.3'
 
     /**
      * Интерфейс панели всегда русский: один и тот же словарь регистрируется
@@ -311,6 +313,10 @@ window.__ModuleLoader__.load({
       if (typeof path !== 'string' || !path) return ''
       const parts = path.split(/[\\/]+/).filter(Boolean)
       return parts.length ? parts[parts.length - 1] : path
+    }
+
+    function titleWithVersion(value) {
+      return value + ' (' + PLUGIN_VERSION + ')'
     }
 
     function sessionTitle(row) {
@@ -949,7 +955,7 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dxp-root', 'aria-busy': busy ? 'true' : undefined },
         h('header', { className: 'dxp-head' },
           h('div', { className: 'dxp-heading' },
-            h('h1', { className: 'dxp-title' }, text('title')),
+        h('h1', { className: 'dxp-title' }, titleWithVersion(text('title'))),
             h('p', { className: 'dxp-sub' }, text('subtitle')),
           ),
           h('div', { className: 'dxp-head-side' },
@@ -1139,7 +1145,7 @@ window.__ModuleLoader__.load({
           name: 'sidebar.panellist',
           id: PANEL_KEY,
           order: 20,
-          label: () => text('nav'),
+          label: () => titleWithVersion(text('nav')),
         }, PanelIcon))
 
         ctx.slots.inject('main', () => ctx.slots.register({
@@ -1163,6 +1169,7 @@ window.__ModuleLoader__.load({
         rateSummary,
         sessionMeta,
         text,
+        titleWithVersion,
       },
     }
   },
