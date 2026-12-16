@@ -379,6 +379,41 @@ test('невалидные значения usage пропускаются и у
   })
 })
 
+test('отсутствующие поля usage не увеличивают skippedUsage', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const makeEvent = (usage) => ({
+    type: 'assistant/message',
+    time: ts,
+    data: {
+      message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+      usage,
+    },
+  })
+  const plugin = createHarness({
+    records: [{ header: { id: 'partial-usage', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'partial-usage', createdAt: ts },
+      events: [
+        makeEvent({ inputTokens: 5 }),
+        makeEvent({ outputTokens: 3, cacheReadTokens: 2 }),
+        makeEvent({}),
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'partial-usage')
+    assert.equal(payload.skippedUsage, 0)
+    assert.equal(row.skippedUsage, 0)
+    assert.equal(row.input, 5)
+    assert.equal(row.output, 3)
+    assert.equal(row.cacheRead, 2)
+    assert.equal(row.requests, 3)
+  })
+})
+
 test('HEAD отвечает без сбора данных', async () => {
   const { fetchImpl } = createFetchStub()
   const plugin = createHarness({

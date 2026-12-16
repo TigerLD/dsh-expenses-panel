@@ -173,12 +173,9 @@ function beijingDayKey(time) {
 
 function measureUsage(usage) {
   let skipped = 0
-  function read(name, required) {
+  function read(name) {
     const value = usage[name]
-    if (value === undefined || value === null) {
-      if (required) skipped += 1
-      return 0
-    }
+    if (value === undefined || value === null) return 0
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
       skipped += 1
       return 0
@@ -186,10 +183,10 @@ function measureUsage(usage) {
     return value
   }
   const tokens = {
-    input: read('inputTokens', true),
-    output: read('outputTokens', true),
-    cacheRead: read('cacheReadTokens', false),
-    cacheWrite: read('cacheWriteTokens', false),
+    input: read('inputTokens'),
+    output: read('outputTokens'),
+    cacheRead: read('cacheReadTokens'),
+    cacheWrite: read('cacheWriteTokens'),
   }
   return { skipped, tokens }
 }
