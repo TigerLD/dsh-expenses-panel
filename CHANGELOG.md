@@ -2,7 +2,7 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
-## [Unreleased]
+## [1.1.1] — 2026-12-23
 
 ### Исправлено
 
@@ -134,7 +134,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.1
 [1.1.0]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.0
 [1.0.6]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.0.6
 [1.0.5]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.0.5
