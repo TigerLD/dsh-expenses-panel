@@ -931,15 +931,90 @@ test('fork-inherited события не удваивают расходы ре�
   })
 })
 
-test('assistant/attempt с stream usage учитывается вместе с завершённым сообщением', async () => {
+test('реальный журнал Harness: attempt без usage и успешное message не удваивают токены', async () => {
+  // Значения из реального журнала Harness: группа turn=3/step=10,
+  // события seq 14, 650, 653, 656, 660 (три неуспешных attempt и message).
+  const contextTime = 1793085890684
+  const attemptTime = 1793094965736
+  const messageTime = 1793095757817
+  const attempt = (seq, time, code) => ({
+    type: 'assistant/attempt',
+    seq,
+    time,
+    data: {
+      turn: 3,
+      step: 10,
+      stream: [{
+        type: 'chunk',
+        time,
+        chunk: { type: 'finish', reason: { kind: 'error', failure: { message: code, code } } },
+      }],
+    },
+  })
+  const { fetchImpl } = createFetchStub()
+  const messageUsage = {
+    inputTokens: 83753,
+    outputTokens: 3945,
+    cacheReadTokens: 8576,
+    cacheWriteTokens: 0,
+    totalTokens: 96274,
+  }
+  const plugin = createHarness({
+    records: [{ header: { id: 'retry-real', createdAt: messageTime, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'retry-real', createdAt: messageTime },
+      inheritedEventCount: 0,
+      events: [
+        {
+          type: 'request/context',
+          seq: 14,
+          time: contextTime,
+          data: { provider: 'deepseek-account', model: 'deepseek-flash' },
+        },
+        attempt(650, attemptTime, 'IMAGE_OFFLOAD_REQUIRED'),
+        attempt(653, 1793095265787, 'TIMEOUT'),
+        attempt(656, 1793095513477, 'TRANSPORT'),
+        {
+          type: 'assistant/message',
+          seq: 660,
+          time: messageTime,
+          data: {
+            turn: 3,
+            step: 10,
+            message: {
+              role: 'assistant',
+              source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' },
+              content: [],
+            },
+            usage: messageUsage,
+            stream: [],
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'retry-real')
+    assert.equal(row.error, null)
+    assert.equal(row.requests, 4)
+    assert.equal(row.input, 83753)
+    assert.equal(row.output, 3945)
+    assert.equal(row.cacheRead, 8576)
+    assert.equal(row.modelNames[0], 'deepseek-flash')
+  })
+})
+
+test('assistant/attempt с ненулевым stream usage суммируется с usage другого attempt', async () => {
   const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
   const { fetchImpl } = createFetchStub()
-  const usage = { inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 100 }
-  const stream = [{ type: 'chunk', time: ts, chunk: { type: 'usage', usage } }]
+  const attemptUsage = { inputTokens: 200, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 20 }
+  const messageUsage = { inputTokens: 1000, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 100 }
   const plugin = createHarness({
-    records: [{ header: { id: 'retry', createdAt: ts, cwd: '/work/app' }, live: false }],
+    records: [{ header: { id: 'retry-usage', createdAt: ts, cwd: '/work/app' }, live: false }],
     readSession: () => ({
-      session: { id: 'retry', createdAt: ts },
+      session: { id: 'retry-usage', createdAt: ts },
       inheritedEventCount: 0,
       events: [
         {
@@ -947,7 +1022,15 @@ test('assistant/attempt с stream usage учитывается вместе с �
           time: ts,
           data: { provider: 'deepseek-account', model: 'deepseek-flash' },
         },
-        { type: 'assistant/attempt', time: ts, data: { turn: 1, step: 1, stream } },
+        {
+          type: 'assistant/attempt',
+          time: ts,
+          data: {
+            turn: 1,
+            step: 1,
+            stream: [{ type: 'chunk', time: ts, chunk: { type: 'usage', usage: attemptUsage } }],
+          },
+        },
         {
           type: 'assistant/message',
           time: ts,
@@ -957,8 +1040,8 @@ test('assistant/attempt с stream usage учитывается вместе с �
               source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' },
               content: [],
             },
-            usage,
-            stream,
+            usage: messageUsage,
+            stream: [],
           },
         },
       ],
@@ -967,11 +1050,11 @@ test('assistant/attempt с stream usage учитывается вместе с �
 
   await withFetch(fetchImpl, async () => {
     const { payload } = await plugin.get('/expenses-panel/data?rates=1')
-    const row = payload.sessions.find((item) => item.id === 'retry')
+    const row = payload.sessions.find((item) => item.id === 'retry-usage')
     assert.equal(row.error, null)
     assert.equal(row.requests, 2)
-    assert.equal(row.input, 2000)
-    assert.equal(row.output, 200)
+    assert.equal(row.input, 1200)
+    assert.equal(row.output, 120)
   })
 })
 
