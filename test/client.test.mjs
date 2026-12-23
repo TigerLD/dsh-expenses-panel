@@ -507,3 +507,38 @@ test('CSV-ячейки с формулами предваряются апост
   assert.equal(helpers.csvCell('обычный текст'), 'обычный текст')
   assert.equal(helpers.csvCell('a"b'), '"a""b"')
 })
+
+test('видимый CSV учитывает поиск, период и сортировку', () => {
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0)
+  const row = (id, title, daysAgo) => ({
+    id,
+    title,
+    folder: 'work',
+    modelNames: ['deepseek-flash'],
+    lastActiveAt: now - daysAgo * 24 * 60 * 60 * 1000,
+    createdAt: now - 10 * 24 * 60 * 60 * 1000,
+    models: {},
+  })
+  const rows = [row('a', 'Alpha', 0), row('b', 'Beta', 1), row('c', 'Gamma', 10)]
+  const all = helpers.buildVisibleCsv(
+    rows,
+    { query: '', period: 'all', now, timeZone: 'UTC', sortKey: 'session', sortDir: 'asc' },
+    PRICING,
+    100,
+  )
+  assert.deepEqual(
+    all.trim().split(/\r?\n/).slice(1).map((line) => line.split(',')[0]),
+    ['Alpha', 'Beta', 'Gamma'],
+  )
+  const filtered = helpers.buildVisibleCsv(
+    rows,
+    { query: 'Beta', period: '7d', now, timeZone: 'UTC', sortKey: 'date', sortDir: 'desc' },
+    PRICING,
+    100,
+  )
+  assert.deepEqual(
+    filtered.trim().split(/\r?\n/).slice(1).map((line) => line.split(',')[0]),
+    ['Beta'],
+  )
+  assert.equal(helpers.text('exportCsvCount', { count: 2 }), 'Скачать CSV (2 строк)')
+})

@@ -64,6 +64,7 @@ window.__ModuleLoader__.load({
       period7: '7 дней',
       period30: '30 дней',
       exportCsv: 'Скачать CSV',
+      exportCsvCount: 'Скачать CSV ({count} строк)',
       modelsTitle: 'Расходы по моделям',
       unreadable: 'лог не читается',
       subagent: 'подагент',
@@ -670,6 +671,12 @@ window.__ModuleLoader__.load({
       return lines.join('\r\n') + '\r\n'
     }
 
+    function buildVisibleCsv(rows, options, pricing, usdRub) {
+      const filtered = filterRows(rows, options)
+      const sorted = sortRows(filtered, options.sortKey, options.sortDir, pricing, usdRub)
+      return buildCsv(sorted, pricing, usdRub)
+    }
+
     function formatEstimate(cost) {
       if (!cost) return '—'
       if (cost.missing && cost.missing.length) {
@@ -1192,7 +1199,12 @@ window.__ModuleLoader__.load({
         ) {
           return
         }
-        const csv = buildCsv(rows, pricing, usdRub)
+        const csv = buildVisibleCsv(
+          rows,
+          { query, period, now, timeZone, sortKey, sortDir },
+          pricing,
+          usdRub,
+        )
         const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
@@ -1231,8 +1243,8 @@ window.__ModuleLoader__.load({
             className: 'dxp-btn',
             type: 'button',
             onClick: downloadCsv,
-            disabled: !rows.length,
-          }, text('exportCsv')),
+            disabled: !sortedRows.length,
+          }, text('exportCsvCount', { count: sortedRows.length })),
         )
         : null
 
@@ -1499,6 +1511,7 @@ window.__ModuleLoader__.load({
       __test: {
         aggregateRows,
         buildCsv,
+        buildVisibleCsv,
         collectMissingModels,
         collectHistoricalKeys,
         costOfUsage,
