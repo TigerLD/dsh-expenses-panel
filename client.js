@@ -84,6 +84,7 @@ window.__ModuleLoader__.load({
       pricingWord: 'тарифы DeepSeek',
       rateWord: 'курс ЦБ',
       tariffs: 'Тарифы DeepSeek (за 1 млн токенов, $)',
+      assumptionNotice: 'Исторические тарифы за 16.08–10.09.2026 — допущение: официальный архив недоступен.',
       colModel: 'Модель',
       colCacheHit: 'Вход (кэш)',
       colCacheMiss: 'Вход (без кэша)',
@@ -670,6 +671,9 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing, props.timeZone)),
         h('div', { className: 'dxp-rates-note' }, text('costNote')),
+        pricing.models && Object.values(pricing.models).some((m) => m.assumption)
+          ? h('div', { className: 'dxp-rates-note dxp-rates-error', role: 'status' }, text('assumptionNotice'))
+          : null,
         props.timeZone
           ? h('div', { className: 'dxp-rates-note' }, text('timezoneNote'))
           : null,

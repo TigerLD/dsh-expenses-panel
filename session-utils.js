@@ -14,6 +14,7 @@ import {
   UNKNOWN_PROVIDER,
   MODEL_KEY_SEP,
   TARIFF_HISTORY,
+  V4_PRO_FLASH_ROUTING_START_UTC,
 } from './constants.js'
 import { beijingDayKey } from './date-utils.js'
 
@@ -211,6 +212,10 @@ function foldSession(header, events, context) {
         usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
       }
     }
+    // TODO: включить маршрутизацию v4-pro -> Flash, когда решите применить
+    // if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider) && shouldRouteV4ProToFlash(time)) {
+    //   usageGroup = 'deepseek-v4-flash' // будет тарифицироваться как Flash
+    // }
     const rateKey = beforePeakPricing ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
     addModelUsage(row.models, usageGroup, rateKey, tokens)
     if (isToday) {
@@ -287,6 +292,15 @@ function checkHolidaysFreshness(logger) {
   }
 }
 
+/**
+ * Проверяет, должна ли модель deepseek-v4-pro тарифицироваться по ценам Flash
+ * (маршрутизация на V4.1-Flash с 14.09.2026 04:00 UTC).
+ * Пока не применяется — структура оставлена для включения при необходимости.
+ */
+function shouldRouteV4ProToFlash(time) {
+  return time >= V4_PRO_FLASH_ROUTING_START_UTC
+}
+
 export {
   pad,
   folderName,
@@ -310,4 +324,5 @@ export {
   mapLimit,
   measureUsage,
   checkHolidaysFreshness,
+  shouldRouteV4ProToFlash,
 }
