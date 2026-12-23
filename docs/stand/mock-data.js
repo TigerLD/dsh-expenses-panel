@@ -179,6 +179,7 @@
     peakWeekdays: [1, 2, 3, 4, 5],
     peakWindowsConfirmed: true,
     peakWeekdaysConfirmed: true,
+    peakHolidaysConfirmed: true,
     peakHolidaysApplied: true,
   }
 

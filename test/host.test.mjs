@@ -194,6 +194,7 @@ test('тарифы, курс, модели провайдеров и разби�
     assert.deepEqual(payload.pricing.peakWeekdays, [1, 2, 3, 4, 5])
     assert.equal(payload.pricing.peakWindowsConfirmed, true)
     assert.equal(payload.pricing.peakWeekdaysConfirmed, true)
+    assert.equal(payload.pricing.peakHolidaysConfirmed, true)
     assert.ok(typeof payload.timezone === 'string' || payload.timezone === null)
     assert.equal(payload.pricing.models['deepseek-flash'].cacheHit.peak, 0.006)
     assert.equal(payload.pricing.models['deepseek-v4-pro'].output.offPeak, 1.98)

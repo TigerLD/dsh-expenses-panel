@@ -95,6 +95,36 @@ function eventModel(event) {
   return { provider, model }
 }
 
+function requestModelInfo(event) {
+  const data = event && event.data
+  let provider = ''
+  let model = ''
+  if (event && event.type === 'request/header') {
+    const config = data && data.header && data.header.config
+    provider = config && typeof config.provider === 'string' ? config.provider : ''
+    model = config && typeof config.model === 'string' ? config.model : ''
+  } else if (event && event.type === 'request/context') {
+    provider = data && typeof data.provider === 'string' ? data.provider : ''
+    model = data && typeof data.model === 'string' ? data.model : ''
+  }
+  if (!model.trim()) return null
+  return {
+    provider: provider.trim().toLowerCase(),
+    model: model.trim().toLowerCase(),
+  }
+}
+
+function streamUsage(stream) {
+  if (!Array.isArray(stream)) return null
+  for (let index = stream.length - 1; index >= 0; index -= 1) {
+    const record = stream[index]
+    if (record && record.type === 'chunk' && record.chunk && record.chunk.type === 'usage') {
+      return record.chunk.usage || null
+    }
+  }
+  return null
+}
+
 /**
  * Официальные тарифы DeepSeek применимы к прямым провайдерам DeepSeek.
  * Для остальных провайдеров провайдер входит в ключ, поэтому клиент не
@@ -173,6 +203,7 @@ function foldSession(header, events, context) {
   const row = baseRow(header)
   const today = row.today
   const seenModels = new Set()
+  let currentModel = null
   const list = Array.isArray(events) ? events : []
   for (let index = 0; index < list.length; index += 1) {
     const event = list[index]
@@ -187,12 +218,51 @@ function foldSession(header, events, context) {
       if (isToday) today.toolCalls += 1
       continue
     }
+    if (event.type === 'request/header' || event.type === 'request/context') {
+      const info = requestModelInfo(event)
+      if (info) currentModel = info
+      continue
+    }
+    if (event.type === 'assistant/attempt') {
+      row.requests += 1
+      if (isToday) today.requests += 1
+      const info = currentModel || { provider: '', model: 'unknown' }
+      const model = modelKey(info)
+      if (info.model !== 'unknown' && !seenModels.has(model)) {
+        seenModels.add(model)
+        row.modelNames.push(modelDisplayName(info))
+      }
+      const usage = streamUsage(event.data && event.data.stream)
+      if (!usage) continue
+      const measured = measureUsage(usage)
+      row.skippedUsage += measured.skipped
+      const tokens = measured.tokens
+      if (!hasTokens(tokens)) continue
+      addTokens(row, tokens)
+      const beforePeakPricing = time < PEAK_PRICING_START_UTC
+      let usageGroup = beforePeakPricing ? BEFORE_PEAK_GROUP : model
+      if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider)) {
+        const period = tariffHistoryFor(time)
+        if (period) {
+          const matched = historicalModelMatch(info.model, period.models)
+          usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
+        }
+      }
+      const rateKey = beforePeakPricing ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
+      addModelUsage(row.models, usageGroup, rateKey, tokens)
+      if (isToday) {
+        addTokens(today, tokens)
+        addModelUsage(today.models, usageGroup, rateKey, tokens)
+      }
+      continue
+    }
     if (event.type !== 'assistant/message') continue
 
     row.requests += 1
     if (isToday) today.requests += 1
 
     const info = eventModel(event)
+    if (info.model !== 'unknown') currentModel = info
     const model = modelKey(info)
     if (info.model !== 'unknown' && !seenModels.has(model)) {
       seenModels.add(model)
@@ -200,7 +270,7 @@ function foldSession(header, events, context) {
     }
 
     const data = event.data || null
-    const usage = data && data.usage ? data.usage : null
+    const usage = data && (data.usage || streamUsage(data.stream))
     if (!usage) continue
     const measured = measureUsage(usage)
     row.skippedUsage += measured.skipped
@@ -217,7 +287,8 @@ function foldSession(header, events, context) {
         usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
       }
     }
-    // TODO: включить маршрутизацию v4-pro -> Flash, когда решите применить
+    // Маршрутизация v4-pro -> Flash не применяется: по уточнению DeepSeek от 10.09.2026
+    // V4 Pro продолжает работу после 14.09.2026 с прежней тарификацией.
     // if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider) && shouldRouteV4ProToFlash(time)) {
     //   usageGroup = 'deepseek-v4-flash' // будет тарифицироваться как Flash
     // }
@@ -309,9 +380,9 @@ function checkHolidaysFreshness(logger, now = Date.now()) {
 }
 
 /**
- * Проверяет, должна ли модель deepseek-v4-pro тарифицироваться по ценам Flash
- * (маршрутизация на V4.1-Flash с 14.09.2026 04:00 UTC).
- * Пока не применяется — структура оставлена для включения при необходимости.
+ * Историческая проверка даты из первоначального анонса v4.1-Flash.
+ * Не применяется: по уточнению DeepSeek от 10.09.2026 V4 Pro продолжает
+ * работу после 14.09.2026 с прежней тарификацией.
  */
 function shouldRouteV4ProToFlash(time) {
   return time >= V4_PRO_FLASH_ROUTING_START_UTC

@@ -83,12 +83,23 @@ const ROUTE_PATH = '/expenses-panel/data'
 const SESSION_READ_ERROR_MESSAGE = 'не удалось прочитать журнал сессии'
 const INTERNAL_ERROR_MESSAGE = 'внутренняя ошибка сервера'
 
-function withTimeout(promise, ms, label) {
+function withTimeout(operation, ms, label) {
+  const controller = new AbortController()
   let timer = null
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error((label || 'операция') + ': превышено время ожидания')), ms)
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new Error((label || 'операция') + ': превышено время ожидания'))
+    }, ms)
   })
-  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer))
+  let pending
+  try {
+    pending = typeof operation === 'function' ? operation(controller.signal) : operation
+  } catch (error) {
+    clearTimeout(timer)
+    return Promise.reject(error)
+  }
+  return Promise.race([Promise.resolve(pending), timeout]).finally(() => clearTimeout(timer))
 }
 
 /** Только чтение журналов; транспорт — веб-сервер Harness. */
@@ -98,6 +109,8 @@ export function apply(ctx) {
   checkHolidaysFreshness(ctx.logger)
   /** id -> { row, live }: законченный журнал читается один раз. */
   const cache = new Map()
+  /** id -> незавершённый readSession(); второй раз тот же журнал не запускаем. */
+  const pendingSessionReads = new Map()
   let cacheDay = null
   let cacheRule = null
   /** Одна общая выборка для одновременных запросов. */
@@ -218,8 +231,9 @@ export function apply(ctx) {
     )
   }
 
- function pricingPayload() {
-   const models = Object.assign({}, pricingState.data.models)
+ function pricingPayload(state = pricingState) {
+   const data = state.data
+   const models = Object.assign({}, data.models)
    for (const entry of TARIFF_HISTORY) {
      for (const name of Object.keys(entry.models)) {
         const key = historicalTariffKey(name, entry.effectiveFromUtc)
@@ -230,27 +244,28 @@ export function apply(ctx) {
      }
    }
    return {
-      source: pricingState.data.source,
-      fetchedAt: pricingState.fetchedAt || null,
-      live: pricingState.live,
-      error: pricingState.error,
+      source: data.source,
+      fetchedAt: state.fetchedAt || null,
+      live: state.live,
+      error: state.error,
       models,
-      peakWindowsUtc: pricingState.data.peakWindowsUtc,
-      peakWeekdays: pricingState.data.peakWeekdays,
-      peakWindowsConfirmed: pricingState.data.peakWindowsConfirmed,
-      peakWeekdaysConfirmed: pricingState.data.peakWeekdaysConfirmed,
+      peakWindowsUtc: data.peakWindowsUtc,
+      peakWeekdays: data.peakWeekdays,
+      peakWindowsConfirmed: data.peakWindowsConfirmed,
+      peakWeekdaysConfirmed: data.peakWeekdaysConfirmed,
+      peakHolidaysConfirmed: data.peakHolidaysConfirmed,
       peakHolidaysApplied: CN_HOLIDAYS.size > 0,
     }
   }
 
-  function ratePayload() {
+  function ratePayload(state = rateState) {
     return {
-      usdRub: rateState.data.usdRub,
-      date: rateState.data.date,
-      source: rateState.data.source,
-      fetchedAt: rateState.fetchedAt || null,
-      live: rateState.live,
-      error: rateState.error,
+      usdRub: state.data.usdRub,
+      date: state.data.date,
+      source: state.data.source,
+      fetchedAt: state.fetchedAt || null,
+      live: state.live,
+      error: state.error,
     }
   }
 
@@ -261,7 +276,7 @@ export function apply(ctx) {
     let failed = false
     try {
       const results = await withTimeout(
-        ctx.sessionQuery.readTitleSnapshots(sessionIds),
+        (signal) => ctx.sessionQuery.readTitleSnapshots(sessionIds, signal),
         SESSION_READ_TIMEOUT_MS,
         'readTitleSnapshots',
       )
@@ -283,9 +298,35 @@ export function apply(ctx) {
     return { titles, failed }
   }
 
+  function readSessionLimited(id) {
+    let state = pendingSessionReads.get(id)
+    if (!state) {
+      const pending = Promise.resolve().then(() => ctx.sessionQuery.readSession(id))
+      state = { pending, timedOut: false }
+      pending.then(
+        () => {
+          if (pendingSessionReads.get(id) === state) pendingSessionReads.delete(id)
+        },
+        () => {
+          if (pendingSessionReads.get(id) === state) pendingSessionReads.delete(id)
+        },
+      )
+      pendingSessionReads.set(id, state)
+    }
+    if (state.timedOut) {
+      return Promise.reject(new Error('readSession: превышено время ожидания'))
+    }
+    return withTimeout(() => state.pending, SESSION_READ_TIMEOUT_MS, 'readSession').catch((error) => {
+      if (error && typeof error.message === 'string' && error.message.includes('превышено время ожидания')) {
+        state.timedOut = true
+      }
+      throw error
+    })
+  }
+
   async function collect(force) {
     const raw = await withTimeout(
-      ctx.sessionQuery.listSessions(),
+      (signal) => ctx.sessionQuery.listSessions(signal),
       SESSION_READ_TIMEOUT_MS,
       'listSessions',
     )
@@ -304,7 +345,9 @@ export function apply(ctx) {
     const now = Date.now()
     const todayKey = dayKey(now)
     const bounds = localDayBounds(now)
-    const pricing = pricingState.data
+    const pricingSnapshot = pricingState
+    const rateSnapshot = rateState
+    const pricing = pricingSnapshot.data
     const ruleSignature = JSON.stringify([pricing.peakWindowsUtc, pricing.peakWeekdays])
     if (cacheDay !== todayKey || cacheRule !== ruleSignature) {
       cache.clear()
@@ -330,10 +373,11 @@ export function apply(ctx) {
       if (force || !cached || now - (cached.titleAt || 0) >= titleTtl) titleIds.push(id)
     }
     const { titles: fetchedTitles, failed: titleFetchFailed } = await readTitles(titleIds)
+    const requestedTitleIds = new Set(titleIds)
     for (const record of records) {
       const id = record.header.id
       const cached = cache.get(id)
-      if (!cached) continue
+      if (!cached || !requestedTitleIds.has(id)) continue
       if (fetchedTitles.has(id)) {
         cached.title = fetchedTitles.get(id)
         cached.titleAt = now
@@ -341,6 +385,7 @@ export function apply(ctx) {
       } else if (titleFetchFailed) {
         cached.titleErrorAt = now
       } else {
+        cached.title = null
         cached.titleAt = now
         cached.titleErrorAt = 0
       }
@@ -379,11 +424,7 @@ export function apply(ctx) {
       }
 
       try {
-        const snapshot = await withTimeout(
-          ctx.sessionQuery.readSession(id),
-          SESSION_READ_TIMEOUT_MS,
-          'readSession',
-        )
+        const snapshot = await readSessionLimited(id)
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
           return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), {
@@ -391,14 +432,18 @@ export function apply(ctx) {
           })
         }
         const session = snapshot.session && typeof snapshot.session === 'object' ? snapshot.session : header
-        const row = foldSession(session, snapshot.events, context)
+        const inherited =
+          Number.isSafeInteger(snapshot.inheritedEventCount) && snapshot.inheritedEventCount > 0
+            ? snapshot.inheritedEventCount
+            : 0
+        const row = foldSession(session, snapshot.events.slice(inherited), context)
         const title = titles.get(id) || null
         cache.set(id, {
           row,
           live,
           title,
-          titleAt: now,
-          titleErrorAt: titleFetchFailed ? now : 0,
+          titleAt: cached ? cached.titleAt : now,
+          titleErrorAt: cached ? cached.titleErrorAt : titleFetchFailed ? now : 0,
           checkedAt: now,
         })
         return Object.assign({}, row, { title })
@@ -422,16 +467,16 @@ export function apply(ctx) {
         0,
       ),
       sessions,
-      pricing: pricingPayload(),
-      rate: ratePayload(),
+      pricing: pricingPayload(pricingSnapshot),
+      rate: ratePayload(rateSnapshot),
       holidaysExpireSoon: holidaysExpireSoon(),
     }
   }
 
-  function requestCollection(force) {
+  function requestCollection(force, bypassThrottle = false) {
     if (force) {
       if (forcedShared) return forcedShared
-      if (Date.now() - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS && lastResult) {
+      if (!bypassThrottle && Date.now() - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS && lastResult) {
         return Promise.resolve(lastResult)
       }
       lastForcedAt = Date.now()
@@ -452,8 +497,8 @@ export function apply(ctx) {
       forcedShared = run
       return run
     }
-    if (shared) return shared
     if (forcedShared) return forcedShared
+    if (shared) return shared
     const run = collect(false)
       .then((payload) => {
         lastResult = payload
@@ -501,11 +546,13 @@ export function apply(ctx) {
       }
       let ratesRefreshing = false
       let ratesThrottled = false
+      let forcedRatesThisRequest = false
       try {
         const now = Date.now()
         const canForceRates = refreshRates && now - lastForcedRatesAt >= FORCED_RATES_MIN_INTERVAL_MS
         if (canForceRates) {
           lastForcedRatesAt = now
+          forcedRatesThisRequest = true
           await ensureRates(true)
         } else if (refreshRates) {
           ratesThrottled = true
@@ -519,9 +566,10 @@ export function apply(ctx) {
         const refreshThrottled =
           refresh &&
           !forcedShared &&
+          !forcedRatesThisRequest &&
           refreshNow - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS &&
           lastResult !== null
-        const payload = await requestCollection(refresh)
+        const payload = await requestCollection(refresh, forcedRatesThisRequest)
         const retryCandidates = []
         if (refreshThrottled) {
           retryCandidates.push(FORCED_REFRESH_MIN_INTERVAL_MS - (refreshNow - lastForcedAt))

@@ -621,6 +621,13 @@ test('нераспознанное расписание пиковых часо�
   })
   assert.ok(warning.includes('Расписание пиковых часов'))
   assert.ok(warning.includes('встроенные'))
+  const holidayWarning = helpers.scheduleFallbackText({
+    peakWindowsConfirmed: true,
+    peakWeekdaysConfirmed: true,
+    peakHolidaysConfirmed: false,
+  })
+  assert.ok(holidayWarning.includes('праздничных дней'))
+  assert.ok(holidayWarning.includes('календарь КНР'))
 })
 
 test('служебные имена моделей не читают унаследованные свойства', () => {
@@ -731,6 +738,63 @@ test('нулевой курс даёт предупреждение вместо
     .split(';')
   assert.equal(columns[11], '—*')
   assert.equal(columns[13], 'да')
+})
+
+test('CSV отмечает пропущенный usage и историческое допущение', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const row = {
+    id: 'partial-usage',
+    title: 'Partial usage',
+    folder: '',
+    modelNames: [],
+    createdAt: 0,
+    lastActiveAt: 0,
+    input: 5,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 1,
+    toolCalls: 0,
+    skippedUsage: 4,
+    models: { 'deepseek-flash': { peak: { ...zero, input: 5 }, offPeak: zero } },
+  }
+  const columns = helpers
+    .buildCsv([row], PRICING, 100, 'UTC')
+    .slice(1)
+    .trim()
+    .split('\r\n')[1]
+    .split(';')
+  assert.equal(columns[12], 'частично')
+  assert.equal(columns[13], 'да')
+  assert.equal(columns[14], '4')
+  assert.equal(columns[15], 'нет')
+
+  const historical = { ...row, id: 'historical', skippedUsage: 0, models: { 'deepseek-v4-flash@2026-08-16': { peak: { ...zero, input: 5 }, offPeak: zero } } }
+  const historicalColumns = helpers
+    .buildCsv([historical], PRICING, 100, 'UTC')
+    .slice(1)
+    .trim()
+    .split('\r\n')[1]
+    .split(';')
+  assert.equal(historicalColumns[15], 'да')
+  assert.equal(helpers.rowHasAssumption(historical, PRICING), true)
+})
+
+test('пиковые и непиковые колонки сводки показывают неизвестную стоимость как —*', () => {
+  const row = {
+    models: {
+      'unknown-model': {
+        peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+        offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+  }
+  const summary = helpers.modelSummary([row], PRICING, 100)
+  assert.equal(summary[0].cost, 0)
+  assert.ok(summary[0].missing.includes('unknown-model'))
+  assert.ok(summary[0].peakMissing.includes('unknown-model'))
+  assert.ok(summary[0].offPeakMissing.length === 0)
+  assert.equal(helpers.formatEstimate({ rub: summary[0].peakCost, missing: summary[0].peakMissing }), '—*')
 })
 
 test('бейдж допущения не зависит от фильтра строк', () => {

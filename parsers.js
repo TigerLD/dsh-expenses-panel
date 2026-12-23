@@ -17,6 +17,14 @@ function parseDecimal(raw) {
   return Number.isFinite(value) ? value : null
 }
 
+function parsePrice(raw) {
+  const cleaned = String(raw || '').replace(/<[^>]+>/g, '').replace(/\*+/g, '').trim()
+  const match = /^\$?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)$/.exec(cleaned)
+  if (!match) return null
+  const value = Number(match[1].replace(/,/g, ''))
+  return Number.isFinite(value) ? value : null
+}
+
 function cleanCell(value) {
   return String(value || '')
     .replace(/<[^>]+>/g, '')
@@ -37,21 +45,18 @@ export function parsePricingMarkdown(text) {
   const lines = String(text || '').replace(/^\uFEFF/, '').split(/\r?\n/)
   const rows = []
   for (const line of lines) {
-    const trimmed = line.trim()
-    if (trimmed.length > 1 && trimmed.startsWith('|') && trimmed.endsWith('|')) {
-      rows.push(
-        trimmed
-          .slice(1, -1)
-          .split('|')
-          .map((cell) => cell.trim()),
-      )
-    }
+    let trimmed = line.trim()
+    if (trimmed.indexOf('|') < 0) continue
+    if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
+    if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
+    const cells = trimmed.split('|').map((cell) => cell.trim())
+    if (cells.length > 1) rows.push(cells)
   }
 
   let modelIndexes = []
   let modelNames = []
   for (const cells of rows) {
-    if (cleanCell(cells[0]).toUpperCase() !== 'MODEL') continue
+    if (!cells.some((cell) => cleanCell(cell).toUpperCase() === 'MODEL')) continue
     for (let index = 0; index < cells.length; index += 1) {
       const name = cleanModelName(cells[index])
       if (name && name.toUpperCase() !== 'MODEL' && /^[a-z0-9][a-z0-9._-]*$/.test(name)) {
@@ -73,7 +78,7 @@ export function parsePricingMarkdown(text) {
   }
 
   for (const cells of rows) {
-    if (!/^PRICING/i.test(cleanCell(cells[0]))) continue
+    if (!cells.some((cell) => /^PRICING/i.test(cleanCell(cell)))) continue
     const joined = cells.join(' ')
     let kind = null
     if (/INPUT TOKENS/i.test(joined) && /CACHE HIT/i.test(joined)) kind = 'cacheHit'
@@ -86,7 +91,7 @@ export function parsePricingMarkdown(text) {
     const rate = /^OFF/i.test(cleanCell(rateCell)) ? 'offPeak' : 'peak'
 
     for (let modelIndex = 0; modelIndex < modelNames.length; modelIndex += 1) {
-      const value = parseDecimal(cells[modelIndexes[modelIndex]])
+      const value = parsePrice(cells[modelIndexes[modelIndex]])
       if (value == null) continue
       models[modelNames[modelIndex]][kind][rate] = value
     }
@@ -105,26 +110,68 @@ export function parsePricingMarkdown(text) {
   const flat = String(text || '').replace(/\s+/g, ' ')
   let peakWindowsUtc = DEFAULT_PEAK_WINDOWS
   let peakWindowsConfirmed = false
-  const windowText = /Peak hours are\s+(.+?)\s+UTC/i.exec(flat)
-  if (windowText) {
+  const windowText = /Peak hours are\s+([^.]*?)(?:\.|$)/i.exec(flat)
+  if (windowText && /\bUTC\b/i.test(windowText[1])) {
     const found = []
     const pattern = /(\d{1,2}):(\d{2})\s*[-–—]\s*(\d{1,2}):(\d{2})/g
     let match
+    let invalid = false
     while ((match = pattern.exec(windowText[1]))) {
-      const start = Number(match[1]) * 60 + Number(match[2])
-      const end = Number(match[3]) * 60 + Number(match[4])
-      if (Number.isFinite(start) && Number.isFinite(end) && end > start) found.push([start, end])
+      const startHour = Number(match[1])
+      const startMinute = Number(match[2])
+      const endHour = Number(match[3])
+      const endMinute = Number(match[4])
+      if (
+        startHour < 0 || startHour > 23 ||
+        endHour < 0 || endHour > 23 ||
+        startMinute < 0 || startMinute > 59 ||
+        endMinute < 0 || endMinute > 59
+      ) {
+        invalid = true
+        break
+      }
+      const start = startHour * 60 + startMinute
+      const end = endHour * 60 + endMinute
+      if (!(end > start)) {
+        invalid = true
+        break
+      }
+      found.push([start, end])
     }
-    if (found.length) {
-      peakWindowsUtc = found
-      peakWindowsConfirmed = true
+    if (!invalid && found.length) {
+      const leftover = windowText[1].replace(pattern, ' ')
+      if (/\d{1,2}\s*:\s*\d{2}/.test(leftover)) invalid = true
+      const ordered = found.slice().sort((left, right) => left[0] - right[0])
+      const overlaps = ordered.some((window, index) => index > 0 && window[0] < ordered[index - 1][1])
+      if (!invalid && !overlaps) {
+        peakWindowsUtc = found
+        peakWindowsConfirmed = true
+      }
     }
   }
 
-  const peakWeekdaysConfirmed = /Monday\s+(?:through|to)\s+Friday/i.test(flat)
+  const scheduleSentence = windowText ? windowText[1] : ''
+  const weekdayMatch = /Monday\s+(?:through|to)\s+Friday(?=\s*(?:,|\.|;|$))/i.exec(scheduleSentence)
+  let peakWeekdaysConfirmed = Boolean(weekdayMatch)
+  if (weekdayMatch) {
+    const rest =
+      scheduleSentence.slice(0, weekdayMatch.index) +
+      scheduleSentence.slice(weekdayMatch.index + weekdayMatch[0].length)
+    if (/\b(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(rest)) {
+      peakWeekdaysConfirmed = false
+    }
+  }
   const peakWeekdays = peakWeekdaysConfirmed ? [1, 2, 3, 4, 5] : DEFAULT_PEAK_WEEKDAYS
+  const peakHolidaysConfirmed = /excluding\s+Chinese\s+public\s+holidays/i.test(scheduleSentence)
 
-  return { models, peakWindowsUtc, peakWeekdays, peakWindowsConfirmed, peakWeekdaysConfirmed }
+  return {
+    models,
+    peakWindowsUtc,
+    peakWeekdays,
+    peakWindowsConfirmed,
+    peakWeekdaysConfirmed,
+    peakHolidaysConfirmed,
+  }
 }
 
 /** Разбирает XML ЦБ РФ (windows-1251); нужны только ASCII-поля USD. */

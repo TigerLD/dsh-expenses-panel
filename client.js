@@ -92,6 +92,7 @@ window.__ModuleLoader__.load({
       costNote: 'Оценка: токены × тариф DeepSeek × курс ЦБ; вход с кэшем и без кэша считается по разным ценам.',
       methodTitle: 'Как считается',
       scheduleFallbackNotice: 'Расписание пиковых часов не распознано или распознано не полностью — используются встроенные значения для нераспознанных частей.',
+      holidaysFallbackNotice: 'Правило праздничных дней не распознано на странице цен — применяется встроенный календарь КНР.',
       holidaysExpireSoonNote: 'Список праздников КНР заканчивается — обновите его для следующих лет.',
       rateLine: 'Курс ЦБ: {rate} ₽/$',
       rateLineDated: 'Курс ЦБ: {rate} ₽/$ на {date}',
@@ -115,8 +116,8 @@ window.__ModuleLoader__.load({
       offPeak: 'непик',
       peakRub: 'Пик, ₽',
       offPeakRub: 'Непик, ₽',
-      peakRule: 'Пик: {windows} UTC ({local} по времени сервера) {days}; в остальное время — непик. Праздники КНР не учитываются.',
-      peakRuleWithHolidays: 'Пик: {windows} UTC ({local} по времени сервера) {days}; в остальное время — непик. Праздники КНР (по пекинской дате) — непик.',
+      peakRule: 'Пик: {windows} UTC ({local} сегодня по времени сервера) {days}; в остальное время — непик. Праздники КНР не учитываются.',
+      peakRuleWithHolidays: 'Пик: {windows} UTC ({local} сегодня по времени сервера) {days}; в остальное время — непик. Праздники КНР (по пекинской дате) — непик.',
       weekdays: 'по будням',
       selectedDays: 'в указанные дни',
       daily: 'ежедневно',
@@ -617,6 +618,8 @@ window.__ModuleLoader__.load({
           output: count(peakTokens.output) + count(offPeakTokens.output),
           peakCost: peakCost.rub,
           offPeakCost: offPeakCost.rub,
+          peakMissing: peakCost.missing,
+          offPeakMissing: offPeakCost.missing,
           cost: cost.rub,
           missing: cost.missing,
         })
@@ -652,6 +655,19 @@ window.__ModuleLoader__.load({
       return collectHistoricalKeys([row]).size > 0
     }
 
+    function rowHasAssumption(row, pricing) {
+      if (!row) return false
+      if (rowHasHistorical(row)) return true
+      const groups = row.models
+      const priceModels = pricing && pricing.models
+      if (!groups || !priceModels) return false
+      for (const key of Object.keys(groups)) {
+        const price = priceModels[key]
+        if (price && price.assumption === true) return true
+      }
+      return false
+    }
+
     function csvCell(value) {
       const valueString = value === undefined || value === null ? '' : String(value)
       const unsafePrefix =
@@ -680,6 +696,8 @@ window.__ModuleLoader__.load({
         'Стоимость (₽, оценка)',
         'Статус',
         'Неполная стоимость',
+        'Пропущено usage',
+        'Допущение',
       ]
       const lines = [headers.map(csvCell).join(';')]
       for (const row of rows) {
@@ -693,6 +711,7 @@ window.__ModuleLoader__.load({
         const failed = Boolean(row && row.error)
         const cost = row && !failed ? costOfUsage(row.models, pricing, usdRub) : null
         const failedValue = failed ? '—' : null
+        const skipped = !failed && row && count(row.skippedUsage) > 0 ? count(row.skippedUsage) : 0
         const values = [
           row ? sessionTitle(row) : '',
           row && Array.isArray(row.modelNames) ? row.modelNames.join('; ') : '',
@@ -714,8 +733,10 @@ window.__ModuleLoader__.load({
             : failed
               ? '—'
               : '',
-          failed ? 'ошибка' : 'ok',
-          failed ? '—' : cost && cost.missing && cost.missing.length ? 'да' : 'нет',
+          failed ? 'ошибка' : skipped > 0 ? 'частично' : 'ok',
+          failed ? '—' : (cost && cost.missing && cost.missing.length) || skipped > 0 ? 'да' : 'нет',
+          failed ? '—' : skipped,
+          failed ? '—' : rowHasAssumption(row, pricing) ? 'да' : 'нет',
         ]
         lines.push(values.map(csvCell).join(';'))
       }
@@ -903,10 +924,12 @@ window.__ModuleLoader__.load({
 
     function scheduleFallbackText(pricing) {
       if (!pricing) return ''
+      const parts = []
       if (pricing.peakWindowsConfirmed === false || pricing.peakWeekdaysConfirmed === false) {
-        return text('scheduleFallbackNotice')
+        parts.push(text('scheduleFallbackNotice'))
       }
-      return ''
+      if (pricing.peakHolidaysConfirmed === false) parts.push(text('holidaysFallbackNotice'))
+      return parts.join(' ')
     }
 
     function SourceInfo(props) {
@@ -1066,12 +1089,14 @@ window.__ModuleLoader__.load({
             h('tbody', null, items.map((item) => {
               const cost = { rub: item.cost, missing: item.missing || [] }
               const costTitle = costWarning(cost)
+              const peakCost = { rub: item.peakCost, missing: item.peakMissing || [] }
+              const offPeakCost = { rub: item.offPeakCost, missing: item.offPeakMissing || [] }
               return h('tr', { key: item.key },
                 h('td', { className: 'dxp-tariff-model' }, item.label),
                 h('td', { className: 'dxp-num' }, formatTokens(item.input)),
                 h('td', { className: 'dxp-num' }, formatTokens(item.output)),
-                h('td', { className: 'dxp-num' }, formatRub(item.peakCost)),
-                h('td', { className: 'dxp-num' }, formatRub(item.offPeakCost)),
+                h('td', { className: 'dxp-num' }, formatEstimate(peakCost)),
+                h('td', { className: 'dxp-num' }, formatEstimate(offPeakCost)),
                 h('td', { className: 'dxp-num dxp-cost', title: costTitle }, formatEstimate(cost)),
               )
             })),
@@ -1742,6 +1767,7 @@ window.__ModuleLoader__.load({
         periodSummaryLabel,
         rateSummary,
         rowHasHistorical,
+        rowHasAssumption,
         scheduleFallbackText,
         sessionMeta,
         sourceFailureText,
