@@ -127,6 +127,20 @@ try {
               return rect.left >= body.left - 1 && rect.right <= body.right + 1
             })
             check(costVisible, `B2: стоимость не видна без прокрутки при ${theme}/${width}`)
+
+            const mobileOrder = await page.evaluate(() => {
+              const row = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr')
+              if (!row) return []
+              return Array.from(row.querySelectorAll('td'))
+                .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
+                .map((cell) => cell.className)
+            })
+            check(
+              mobileOrder.length > 0 &&
+                mobileOrder[0].includes('dxp-cell-session') &&
+                mobileOrder[1].includes('dxp-cost'),
+              `B2: на ${theme}/${width} стоимость должна идти сразу после названия сессии: ${JSON.stringify(mobileOrder)}`,
+            )
           }
 
           const numericHeaders = await page.evaluate(() =>
@@ -140,6 +154,29 @@ try {
             check(header.align === 'right', `B3: заголовок «${header.text}» выровнен ${header.align} при ${theme}/${width}`)
           }
 
+          const sortSemantics = await page.evaluate(() => ({
+            buttons: document.querySelectorAll('.dxp-sort-btn').length,
+            ariaSorts: Array.from(document.querySelectorAll('.dxp-table th[aria-sort]')).map(
+              (el) => el.getAttribute('aria-sort'),
+            ),
+          }))
+          check(sortSemantics.buttons >= 6, `Доступность: кнопки сортировки не найдены при ${theme}/${width}`)
+          check(
+            sortSemantics.ariaSorts.length > 0 &&
+              sortSemantics.ariaSorts.every((value) =>
+                ['ascending', 'descending', 'none'].includes(value),
+              ),
+            `Доступность: некорректный aria-sort при ${theme}/${width}`,
+          )
+
+          const summaryLabels = await page.evaluate(() =>
+            Array.from(document.querySelectorAll('.dxp-model-table th')).map((el) => el.textContent.trim()),
+          )
+          check(
+            summaryLabels.includes('Пик, ₽') && summaryLabels.includes('Непик, ₽'),
+            `B5: подписи столбцов сводки не найдены при ${theme}/${width}: ${JSON.stringify(summaryLabels)}`,
+          )
+
           if (width === 1280) {
             const top = await page.evaluate(() => {
               const row = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr')
@@ -152,6 +189,26 @@ try {
       }
     }
   }
+
+  const interactionPage = await openPage(browser, 'data', 'light', 1280)
+  const sortButton = interactionPage.locator('.dxp-sort-btn', { hasText: 'Стоимость' }).first()
+  await sortButton.click()
+  const ariaAfterFirst = await sortButton.locator('xpath=ancestor::th').getAttribute('aria-sort')
+  check(ariaAfterFirst === 'descending', `Сортировка: ожидался descending, получено ${ariaAfterFirst}`)
+  await sortButton.click()
+  const ariaAfterSecond = await sortButton.locator('xpath=ancestor::th').getAttribute('aria-sort')
+  check(ariaAfterSecond === 'ascending', `Сортировка: ожидался ascending, получено ${ariaAfterSecond}`)
+  await interactionPage.keyboard.press('Tab')
+  await interactionPage.keyboard.press('Shift+Tab')
+  const focusOutline = await interactionPage.evaluate(() => {
+    const style = getComputedStyle(document.activeElement)
+    return { style: style.outlineStyle, width: style.outlineWidth }
+  })
+  check(
+    focusOutline.style !== 'none' && focusOutline.width !== '0px',
+    `Доступность: клавиатурный фокус сортировки не виден: ${JSON.stringify(focusOutline)}`,
+  )
+  await interactionPage.close()
 } finally {
   await browser.close()
   server.close()
