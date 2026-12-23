@@ -465,3 +465,31 @@ test('бейдж допущения выбирается только для и�
     ['deepseek-v4-flash@2026-08-16'],
   )
 })
+
+test('исторический ключ не выбирается нечётким поиском без @', () => {
+  const models = {
+    'deepseek-v4-flash@2026-08-16': {
+      cacheHit: { peak: 0.014, offPeak: 0.007 },
+      cacheMiss: { peak: 0.44, offPeak: 0.22 },
+      output: { peak: 1.32, offPeak: 0.66 },
+    },
+    'deepseek-v4-pro': PRICING.models['deepseek-v4-pro'],
+  }
+  assert.equal(helpers.findModelPricing('deepseek-v4-flash-0731@2026-08-16', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-chat@2026-08-16', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-flash', models), null)
+  assert.equal(helpers.findModelPricing('deepseek-v4-flash-0731', models), null)
+})
+
+test('модель другого провайдера не тарифицируется и попадает в missing', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const groups = {
+    'other::deepseek-v4-flash': {
+      peak: { ...zero, input: 1000000 },
+      offPeak: zero,
+    },
+  }
+  const cost = helpers.costOfUsage(groups, PRICING, 100)
+  assert.equal(cost.rub, 0)
+  assert.deepEqual(cost.missing, ['other/deepseek-v4-flash'])
+})

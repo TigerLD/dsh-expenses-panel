@@ -685,3 +685,73 @@ test('фоновое обновление курса выставляет ratesR
     assert.ok(updated.payload.rate.fetchedAt > oldFetchedAt)
   })
 })
+
+test('исторический тариф применяется только к прямым провайдерам DeepSeek', async () => {
+  const ts = Date.UTC(2026, 8, 1, 5, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const event = (provider, input) => ({
+    type: 'assistant/message',
+    time: ts,
+    data: {
+      message: { source: { kind: 'model', provider, model: 'deepseek-v4-flash' } },
+      usage: { inputTokens: input, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+    },
+  })
+  const plugin = createHarness({
+    records: [{ header: { id: 'providers', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'providers', createdAt: ts },
+      events: [event('other', 100), event('deepseek-official', 200)],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'providers')
+    assert.equal(row.models['other::deepseek-v4-flash'].offPeak.input, 100)
+    assert.equal(row.models['deepseek-v4-flash@2026-08-16'].offPeak.input, 200)
+    assert.equal(row.models['deepseek-v4-flash'], undefined)
+  })
+})
+
+test('миллисекундные границы периодов тарификации', async () => {
+  const cases = [
+    ['before', Date.UTC(2026, 7, 16, 15, 59, 59, 999), 'before-peak-pricing'],
+    ['start', Date.UTC(2026, 7, 16, 16, 0, 0, 0), 'deepseek-v4-flash@2026-08-16'],
+    ['before-current', Date.UTC(2026, 8, 10, 3, 59, 59, 999), 'deepseek-v4-flash@2026-08-16'],
+    ['current', Date.UTC(2026, 8, 10, 4, 0, 0, 0), 'deepseek-v4-flash'],
+  ]
+  const byId = new Map()
+  const records = cases.map(([id, time]) => {
+    byId.set(id, time)
+    return { header: { id, createdAt: time, cwd: '/work/app' }, live: false }
+  })
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records,
+    readSession: (id) => {
+      const time = byId.get(id)
+      return {
+        session: { id, createdAt: time },
+        events: [
+          {
+            type: 'assistant/message',
+            time,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-v4-flash' } },
+              usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    for (const [id, , expected] of cases) {
+      const row = payload.sessions.find((item) => item.id === id)
+      assert.deepEqual(Object.keys(row.models), [expected], id)
+    }
+  })
+})
