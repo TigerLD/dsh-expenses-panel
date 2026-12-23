@@ -493,3 +493,8 @@ test('модель другого провайдера не тарифициру
   assert.equal(cost.rub, 0)
   assert.deepEqual(cost.missing, ['other/deepseek-v4-flash'])
 })
+
+test('сообщение о троттлинге содержит секунды', () => {
+  const message = helpers.text('throttledNotice', { seconds: 5 })
+  assert.ok(message.includes('повторное обновление возможно через 5 с'))
+})

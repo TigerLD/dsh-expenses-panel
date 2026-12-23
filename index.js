@@ -436,20 +436,44 @@ export function apply(ctx) {
         refreshRates = false
       }
       let ratesRefreshing = false
+      let ratesThrottled = false
       try {
         const now = Date.now()
         const canForceRates = refreshRates && now - lastForcedRatesAt >= FORCED_RATES_MIN_INTERVAL_MS
         if (canForceRates) {
           lastForcedRatesAt = now
           await ensureRates(true)
+        } else if (refreshRates) {
+          ratesThrottled = true
         } else if (ratesNeedRefresh()) {
           // Первый и последующие запросы не ждут сеть: отдаём встроенные или
           // последние значения, а тарифы/курс обновляем в фоне.
           ratesRefreshing = true
           void ensureRates(false).catch(() => {})
         }
+        const refreshNow = Date.now()
+        const refreshThrottled =
+          refresh &&
+          !forcedShared &&
+          refreshNow - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS &&
+          lastResult !== null
         const payload = await requestCollection(refresh)
-        const responsePayload = Object.assign({}, payload, { ratesRefreshing })
+        const retryCandidates = []
+        if (refreshThrottled) {
+          retryCandidates.push(FORCED_REFRESH_MIN_INTERVAL_MS - (refreshNow - lastForcedAt))
+        }
+        if (ratesThrottled) {
+          retryCandidates.push(FORCED_RATES_MIN_INTERVAL_MS - (now - lastForcedRatesAt))
+        }
+        const throttled = refreshThrottled || ratesThrottled
+        const retryAfterSeconds = throttled
+          ? Math.max(1, Math.ceil(Math.max(...retryCandidates) / 1000))
+          : 0
+        const responsePayload = Object.assign({}, payload, {
+          ratesRefreshing,
+          throttled,
+          retryAfterSeconds,
+        })
         const body = JSON.stringify(responsePayload)
         res.writeHead(200, {
           'content-type': 'application/json; charset=utf-8',

@@ -290,11 +290,15 @@ test('refresh=1 и rates=1 ограничены по частоте', async (t) 
   })
 
   await withFetch(fetchImpl, async () => {
-    await plugin.get('/expenses-panel/data?rates=1')
+    const first = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(first.payload.throttled, false)
+    assert.equal(first.payload.retryAfterSeconds, 0)
     assert.equal(state.calls, 2)
 
     state.calls = 0
-    await plugin.get('/expenses-panel/data?rates=1')
+    const throttledRates = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(throttledRates.payload.throttled, true)
+    assert.equal(throttledRates.payload.retryAfterSeconds, 30)
     assert.equal(state.calls, 0, 'rates=1 не чаще раза в 30 секунд')
     t.mock.timers.tick(30 * 1000)
     await plugin.get('/expenses-panel/data?rates=1')
@@ -309,10 +313,13 @@ test('refresh=1 и rates=1 ограничены по частоте', async (t) 
     assert.equal(reads, 1, 'одновременные refresh=1 разделяют одно чтение журнала')
 
     reads = 0
-    await plugin.get('/expenses-panel/data?refresh=1')
+    const throttledRefresh = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(throttledRefresh.payload.throttled, true)
+    assert.equal(throttledRefresh.payload.retryAfterSeconds, 10)
     assert.equal(reads, 0, 'повторный refresh=1 в течение 10 секунд отдаёт последний результат')
     t.mock.timers.tick(10 * 1000)
-    await plugin.get('/expenses-panel/data?refresh=1')
+    const refreshed = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(refreshed.payload.throttled, false)
     assert.equal(reads, 1)
   })
 })

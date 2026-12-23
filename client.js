@@ -36,6 +36,7 @@ window.__ModuleLoader__.load({
       ratesHint: 'Данные обновляются автоматически; кнопки перечитывают журналы или заново запрашивают тарифы и курс.',
       loading: 'Считаем сессии…',
       refreshing: 'Обновляем…',
+      throttledNotice: 'Данные обновлены недавно, повторное обновление возможно через {seconds} с.',
       loadError: 'Не удалось загрузить отчёт по расходам.',
       networkError: 'Не удалось связаться с сервером.',
       badPayload: 'Сервер вернул неожиданный ответ.',
@@ -1301,7 +1302,9 @@ window.__ModuleLoader__.load({
               }, text('refreshRates')),
             ),
             h('p', { className: 'dxp-head-note', 'aria-live': 'polite' },
-              busy && data ? text('refreshing') : text('ratesHint')),
+              data && data.throttled
+                ? text('throttledNotice', { seconds: count(data.retryAfterSeconds) })
+                : busy && data ? text('refreshing') : text('ratesHint')),
           ),
         ),
         h('div', { className: 'dxp-body' },
