@@ -1049,6 +1049,7 @@ window.__ModuleLoader__.load({
             : null,
         ),
         h('td', {
+          'data-label': text('colDate'),
           title: count(row.createdAt)
             ? text('createdLabel') + ' ' + formatDay(row.createdAt, timeZone)
             : undefined,
@@ -1058,6 +1059,7 @@ window.__ModuleLoader__.load({
         ),
         h('td', {
           className: 'dxp-num',
+          'data-label': text('colInput'),
           title: failed
             ? undefined
             : text('inputBreakdown', {
@@ -1066,10 +1068,14 @@ window.__ModuleLoader__.load({
               write: formatTokens(row.cacheWrite),
             }),
         }, number(totalInputTokens(row))),
-        h('td', { className: 'dxp-num' }, number(row.output)),
-        h('td', { className: 'dxp-num' }, number(row.requests)),
-        h('td', { className: 'dxp-num' }, number(row.toolCalls)),
-        h('td', { className: 'dxp-num dxp-cost', title: costTitle }, failed ? '—' : formatEstimate(cost)),
+        h('td', { className: 'dxp-num', 'data-label': text('colOutput') }, number(row.output)),
+        h('td', { className: 'dxp-num', 'data-label': text('colRequests') }, number(row.requests)),
+        h('td', { className: 'dxp-num', 'data-label': text('colTools') }, number(row.toolCalls)),
+        h('td', {
+          className: 'dxp-num dxp-cost',
+          'data-label': text('colCost'),
+          title: costTitle,
+        }, failed ? '—' : formatEstimate(cost)),
       )
     })
 
@@ -1267,25 +1273,27 @@ window.__ModuleLoader__.load({
         : null
 
       const table = sortedRows.length
-        ? h('table', { className: 'dxp-table' },
-          h('thead', null,
-            h('tr', null,
-              sortHeader('session', text('colSession'), false),
-              sortHeader('date', text('colDate'), false),
-              sortHeader('input', text('colInput'), true, text('colInputTitle')),
-              sortHeader('output', text('colOutput'), true),
-              sortHeader('requests', text('colRequests'), true),
-              sortHeader('tools', text('colTools'), true),
-              sortHeader('cost', text('colCost'), true),
+        ? h('div', { className: 'dxp-table-scroll' },
+          h('table', { className: 'dxp-table dxp-sessions-table' },
+            h('thead', null,
+              h('tr', null,
+                sortHeader('session', text('colSession'), false),
+                sortHeader('date', text('colDate'), false),
+                sortHeader('input', text('colInput'), true, text('colInputTitle')),
+                sortHeader('output', text('colOutput'), true),
+                sortHeader('requests', text('colRequests'), true),
+                sortHeader('tools', text('colTools'), true),
+                sortHeader('cost', text('colCost'), true),
+              ),
             ),
+            h('tbody', null, sortedRows.map((row) => h(Row, {
+              key: row.id,
+              row,
+              pricing,
+              usdRub,
+              timeZone,
+            }))),
           ),
-          h('tbody', null, sortedRows.map((row) => h(Row, {
-            key: row.id,
-            row,
-            pricing,
-            usdRub,
-            timeZone,
-          }))),
         )
         : null
 
@@ -1449,6 +1457,26 @@ window.__ModuleLoader__.load({
       '.dxp-notice-inline{padding:10px 12px;margin-bottom:14px;text-align:left;font-size:12px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px}',
       '.dxp-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-state-error-primary);font-size:12px}',
       '.dxp-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;font-size:11px;color:var(--dsw-alias-label-secondary)}',
+      '@media (max-width:640px){',
+      '.dxp-head{padding:14px 12px}',
+      '.dxp-inner{padding:14px 12px 24px}',
+      '.dxp-head-side{width:100%;align-items:flex-start}',
+      '.dxp-head-note{text-align:left;max-width:none}',
+      '.dxp-toolbar{align-items:stretch}',
+      '.dxp-input{min-width:0;max-width:none}',
+      '.dxp-table.dxp-sessions-table{display:block;width:100%;border-collapse:separate}',
+      '.dxp-table.dxp-sessions-table thead{display:none}',
+      '.dxp-table.dxp-sessions-table tbody{display:block}',
+      '.dxp-table.dxp-sessions-table tr{display:block;margin:0 0 10px;padding:8px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1)}',
+      '.dxp-table.dxp-sessions-table td{display:flex;justify-content:space-between;align-items:baseline;gap:10px;width:auto;padding:3px 0;border:none;text-align:right}',
+      '.dxp-table.dxp-sessions-table td::before{content:attr(data-label);color:var(--dsw-alias-label-secondary);font-size:11px;text-align:left;flex:0 0 auto}',
+      '.dxp-table.dxp-sessions-table td.dxp-cell-session{display:block;text-align:left;padding:0 0 6px}',
+      '.dxp-table.dxp-sessions-table td.dxp-cell-session::before{content:none}',
+      '.dxp-cell-session{min-width:0;max-width:none}',
+      '.dxp-session-name{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}',
+      '.dxp-session-meta{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}',
+      '.dxp-tariffs-body,.dxp-table-scroll{max-width:100%}',
+      '}',
     ].join('\n')
 
     function PanelPage() {
