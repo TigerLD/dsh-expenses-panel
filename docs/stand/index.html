@@ -22,6 +22,7 @@
             window.__CLIENT_ENTRY__ = entry
           },
         }
+        let mockFetchCount = 0
         window.fetch = function () {
           if (state === 'loading') return new Promise(function () {})
           if (state === 'error') {
@@ -67,6 +68,27 @@
                     error: 'сеть недоступна',
                   },
                 }
+              },
+            })
+          }
+          if (state === 'retry-success') {
+            mockFetchCount += 1
+            if (mockFetchCount === 1) {
+              return Promise.resolve({
+                ok: true,
+                async json() {
+                  return {
+                    ...payload,
+                    pricing: { ...payload.pricing, error: 'сеть недоступна' },
+                    ratesRefreshing: true,
+                  }
+                },
+              })
+            }
+            return Promise.resolve({
+              ok: true,
+              async json() {
+                return { ...payload, ratesRefreshing: false }
               },
             })
           }

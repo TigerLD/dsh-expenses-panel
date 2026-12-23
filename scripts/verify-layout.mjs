@@ -55,7 +55,7 @@ async function openPage(browser, state, theme, width, height = 900) {
   await page.goto(`${origin}/docs/stand/index.html?state=${state}&theme=${theme}`, {
     waitUntil: 'load',
   })
-  if (['data', 'pricing-error', 'rate-fallback'].includes(state)) {
+  if (['data', 'pricing-error', 'rate-fallback', 'retry-success'].includes(state)) {
     await page.waitForSelector('.dxp-table:not(.dxp-model-table) tbody tr')
   } else if (state === 'loading') {
     await page.waitForFunction(() => document.body.innerText.includes('Считаем сессии'))
@@ -76,6 +76,10 @@ try {
     for (const theme of themes) {
       for (const width of widths) {
         const page = await openPage(browser, state, theme, width)
+        check(
+          (await page.locator('.dxp-source-warning').count()) === 0,
+          `Источники: в состоянии ${state} не должно быть предупреждения об ошибке источников`,
+        )
         if (screenshots) {
           await page.screenshot({
             path: join(root, 'docs', 'screenshots', `${state}-${theme}-${width}.png`),
@@ -165,6 +169,48 @@ try {
             check(costVisible, `B2: стоимость не видна без прокрутки при ${theme}/${width}`)
           }
 
+          if (width === 360) {
+            const row = page.locator('.dxp-table:not(.dxp-model-table) tbody tr').first()
+            const snapshot = await row.ariaSnapshot()
+            const cellLines = snapshot
+              .split('\n')
+              .map((line) => line.trim())
+              .filter((line) => line.startsWith('- cell'))
+            check(
+              snapshot.includes('Очень длинное название'),
+              `Доступность: название сессии отсутствует в accessible tree при ${theme}/${width}`,
+            )
+            for (const label of ['Дата', 'Вход', 'Выход', 'Запросы', 'Инструменты', 'Стоимость']) {
+              check(
+                cellLines.some((line) => line.includes(label)),
+                `Доступность: нет подписи «${label}» в accessible tree при ${theme}/${width}`,
+              )
+            }
+            check(
+              cellLines.filter((line) => line.includes('Стоимость')).length === 1,
+              `Доступность: стоимость повторяется в accessible tree при ${theme}/${width}`,
+            )
+          }
+
+          if (width === 1280) {
+            const desktopSemantics = await page.evaluate(() => {
+              const table = document.querySelector('.dxp-table:not(.dxp-model-table)')
+              const mobileCost = document.querySelector('.dxp-mobile-cost')
+              const costCell = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr td.dxp-cost')
+              return {
+                tableDisplay: table ? getComputedStyle(table).display : '',
+                mobileCostDisplay: mobileCost ? getComputedStyle(mobileCost).display : '',
+                costCellDisplay: costCell ? getComputedStyle(costCell).display : '',
+              }
+            })
+            check(
+              desktopSemantics.tableDisplay === 'table' &&
+                desktopSemantics.mobileCostDisplay === 'none' &&
+                desktopSemantics.costCellDisplay !== 'none',
+              `Доступность: нарушена семантика десктопной таблицы при ${theme}/${width}: ${JSON.stringify(desktopSemantics)}`,
+            )
+          }
+
           const numericHeaders = await page.evaluate(() =>
             Array.from(document.querySelectorAll('.dxp-table th.dxp-th-num')).map((el) => ({
               text: el.textContent,
@@ -223,93 +269,177 @@ try {
     {
       state: 'pricing-error',
       expected: ['тарифы DeepSeek', 'последние данные'],
+      forbidden: ['курс ЦБ', 'встроенные значения'],
     },
     {
       state: 'rate-fallback',
       expected: ['курс ЦБ', 'встроенные значения'],
+      forbidden: ['тарифы DeepSeek', 'последние данные'],
     },
   ]) {
-    const page = await openPage(browser, scenario.state, 'light', 1280)
-    const info = await page.evaluate(() => {
-      const warning = document.querySelector('.dxp-source-warning')
-      const table = document.querySelector('.dxp-table:not(.dxp-model-table)')
-      const cards = document.querySelector('.dxp-cards')
-      const cost = document.querySelector('.dxp-metric-cost .dxp-metric-value')
-      return {
-        warningCount: document.querySelectorAll('.dxp-source-warning').length,
-        warningText: warning ? warning.textContent : '',
-        warningTop: warning ? warning.getBoundingClientRect().top : null,
-        tableTop: table ? table.getBoundingClientRect().top : null,
-        cardsTop: cards ? cards.getBoundingClientRect().top : null,
-        duplicateInSources: document.querySelectorAll('.dxp-rates-error').length,
-        costText: cost ? cost.textContent : '',
+    for (const theme of themes) {
+      for (const width of [360, 1280]) {
+        const page = await openPage(browser, scenario.state, theme, width)
+        const info = await page.evaluate(() => {
+          const warning = document.querySelector('.dxp-source-warning')
+          const table = document.querySelector('.dxp-table:not(.dxp-model-table)')
+          const cards = document.querySelector('.dxp-cards')
+          const cost = document.querySelector('.dxp-metric-cost .dxp-metric-value')
+          return {
+            warningCount: document.querySelectorAll('.dxp-source-warning').length,
+            warningText: warning ? warning.textContent : '',
+            warningTop: warning ? warning.getBoundingClientRect().top : null,
+            tableTop: table ? table.getBoundingClientRect().top : null,
+            cardsTop: cards ? cards.getBoundingClientRect().top : null,
+            duplicateInSources: document.querySelectorAll('.dxp-rates-error').length,
+            costText: cost ? cost.textContent : '',
+          }
+        })
+        check(
+          info.warningCount === 1,
+          `${scenario.state}/${theme}/${width}: ожидалось одно предупреждение`,
+        )
+        for (const part of scenario.expected) {
+          check(
+            info.warningText.includes(part),
+            `${scenario.state}/${theme}/${width}: в предупреждении нет «${part}»`,
+          )
+        }
+        for (const part of scenario.forbidden) {
+          check(
+            !info.warningText.includes(part),
+            `${scenario.state}/${theme}/${width}: предупреждение содержит лишнее «${part}»`,
+          )
+        }
+        check(
+          !info.warningText.includes('невозможно'),
+          `${scenario.state}/${theme}/${width}: ложное сообщение о невозможности расчёта`,
+        )
+        check(
+          info.warningTop !== null &&
+            info.tableTop !== null &&
+            info.cardsTop !== null &&
+            info.warningTop < info.tableTop &&
+            info.warningTop < info.cardsTop,
+          `${scenario.state}/${theme}/${width}: предупреждение должно быть выше таблицы и карточек: ${JSON.stringify(info)}`,
+        )
+        check(
+          info.duplicateInSources === 0,
+          `${scenario.state}/${theme}/${width}: предупреждение дублируется в SourceInfo`,
+        )
+        check(
+          info.costText && info.costText !== '—' && info.costText !== '—*',
+          `${scenario.state}/${theme}/${width}: стоимость не рассчитана`,
+        )
+        await page.close()
       }
-    })
-    check(info.warningCount === 1, `${scenario.state}: ожидалось одно предупреждение`)
-    for (const part of scenario.expected) {
-      check(info.warningText.includes(part), `${scenario.state}: в предупреждении нет «${part}»`)
     }
-    check(!info.warningText.includes('невозможно'), `${scenario.state}: ложное сообщение о невозможности расчёта`)
-    check(
-      info.warningTop !== null &&
-        info.tableTop !== null &&
-        info.cardsTop !== null &&
-        info.warningTop < info.tableTop &&
-        info.warningTop < info.cardsTop,
-      `${scenario.state}: предупреждение должно быть выше таблицы и карточек: ${JSON.stringify(info)}`,
+  }
+
+  const retryPage = await browser.newPage({ viewport: { width: 360, height: 900 } })
+  await retryPage.goto(`${origin}/docs/stand/index.html?state=retry-success&theme=light`, {
+    waitUntil: 'load',
+  })
+  await retryPage.waitForSelector('.dxp-source-warning')
+  check(
+    (await retryPage.locator('.dxp-source-warning').count()) === 1,
+    'Повторное обновление: первое состояние должно показывать предупреждение',
+  )
+  await retryPage.waitForFunction(() => !document.querySelector('.dxp-source-warning'), null, {
+    timeout: 6000,
+  })
+  check(
+    (await retryPage.locator('.dxp-source-warning').count()) === 0,
+    'Повторное обновление: успешное обновление должно убирать старое предупреждение',
+  )
+  await retryPage.close()
+
+  async function sessionOrder(page) {
+    return page.evaluate(() =>
+      Array.from(
+        document.querySelectorAll('.dxp-table:not(.dxp-model-table) tbody tr .dxp-session-name'),
+      ).map((el) => el.textContent),
     )
-    check(info.duplicateInSources === 0, `${scenario.state}: предупреждение дублируется в SourceInfo`)
-    check(info.costText && info.costText !== '—' && info.costText !== '—*', `${scenario.state}: стоимость не рассчитана`)
-    await page.close()
   }
 
   const interactionPage = await openPage(browser, 'data', 'light', 1280)
+  const beforeOrder = await sessionOrder(interactionPage)
   await interactionPage.locator('.dxp-toolbar button').last().focus()
+  const expectedSortLabels = ['Сессия', 'Дата', 'Вход', 'Выход', 'Запросы', 'Инструменты', 'Стоимость']
+  const visitedSortLabels = []
   let activeSortText = ''
-  for (let index = 0; index < 12; index += 1) {
+  for (let index = 0; index < 7; index += 1) {
     await interactionPage.keyboard.press('Tab')
-    activeSortText = await interactionPage.evaluate(
-      () => document.activeElement?.textContent || '',
+    const active = await interactionPage.evaluate(() => {
+      const el = document.activeElement
+      const style = el ? getComputedStyle(el) : null
+      return {
+        text: el?.textContent?.trim() || '',
+        isSort: Boolean(el && el.classList && el.classList.contains('dxp-sort-btn')),
+        outlineStyle: style ? style.outlineStyle : '',
+        outlineWidth: style ? style.outlineWidth : '',
+        ariaSort: el?.closest('th')?.getAttribute('aria-sort') || null,
+      }
+    })
+    if (!active.isSort) continue
+    activeSortText = active.text
+    visitedSortLabels.push(active.text.replace(/[▲▼]/g, '').trim())
+    check(
+      active.outlineStyle !== 'none' && active.outlineWidth !== '0px',
+      `Доступность: клавиатурный фокус сортировки «${activeSortText}» не виден: ${JSON.stringify(active)}`,
     )
-    if (activeSortText.includes('Стоимость')) break
+    if (activeSortText.includes('Стоимость')) {
+      check(
+        active.ariaSort === 'none',
+        `Сортировка: до активации ожидался aria-sort=none, получено ${active.ariaSort}`,
+      )
+      await interactionPage.keyboard.press('Enter')
+      const ariaAfterEnter = await interactionPage.evaluate(() =>
+        document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+      )
+      const afterEnterOrder = await sessionOrder(interactionPage)
+      check(
+        ariaAfterEnter === 'descending',
+        `Сортировка: Enter должен включать descending, получено ${ariaAfterEnter}`,
+      )
+      check(
+        JSON.stringify(afterEnterOrder) !== JSON.stringify(beforeOrder),
+        'Сортировка: Enter не изменил порядок строк',
+      )
+      await interactionPage.keyboard.press('Space')
+      const ariaAfterSpace = await interactionPage.evaluate(() =>
+        document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+      )
+      const afterSpaceOrder = await sessionOrder(interactionPage)
+      check(
+        ariaAfterSpace === 'ascending',
+        `Сортировка: Space должен переключать на ascending, получено ${ariaAfterSpace}`,
+      )
+      check(
+        JSON.stringify(afterSpaceOrder) !== JSON.stringify(afterEnterOrder),
+        'Сортировка: Space не изменил порядок строк',
+      )
+    }
   }
   check(
-    activeSortText.includes('Стоимость'),
-    `Доступность: к заголовку сортировки нельзя перейти с клавиатуры: «${activeSortText}»`,
-  )
-  const focusOutline = await interactionPage.evaluate(() => {
-    const style = getComputedStyle(document.activeElement)
-    return {
-      style: style.outlineStyle,
-      width: style.outlineWidth,
-      ariaSort: document.activeElement?.closest('th')?.getAttribute('aria-sort'),
-    }
-  })
-  check(
-    focusOutline.style !== 'none' && focusOutline.width !== '0px',
-    `Доступность: клавиатурный фокус сортировки не виден: ${JSON.stringify(focusOutline)}`,
-  )
-  check(
-    focusOutline.ariaSort === 'none',
-    `Сортировка: до активации ожидался aria-sort=none, получено ${focusOutline.ariaSort}`,
-  )
-  await interactionPage.keyboard.press('Enter')
-  const ariaAfterEnter = await interactionPage.evaluate(() =>
-    document.activeElement?.closest('th')?.getAttribute('aria-sort'),
-  )
-  check(
-    ariaAfterEnter === 'descending',
-    `Сортировка: Enter должен включать descending, получено ${ariaAfterEnter}`,
-  )
-  await interactionPage.keyboard.press('Space')
-  const ariaAfterSpace = await interactionPage.evaluate(() =>
-    document.activeElement?.closest('th')?.getAttribute('aria-sort'),
-  )
-  check(
-    ariaAfterSpace === 'ascending',
-    `Сортировка: Space должен переключать на ascending, получено ${ariaAfterSpace}`,
+    expectedSortLabels.every((label) => visitedSortLabels.includes(label)),
+    `Доступность: не все заголовки сортировки достижимы с клавиатуры: ${JSON.stringify(visitedSortLabels)}`,
   )
   await interactionPage.close()
+
+  const mousePage = await openPage(browser, 'data', 'light', 1280)
+  const mouseBefore = await sessionOrder(mousePage)
+  const mouseSortButton = mousePage.locator('.dxp-sort-btn', { hasText: 'Стоимость' }).first()
+  await mouseSortButton.click()
+  const mouseAfter = await sessionOrder(mousePage)
+  const mouseAriaSort = await mouseSortButton
+    .locator('xpath=ancestor::th')
+    .getAttribute('aria-sort')
+  check(
+    mouseAriaSort === 'descending' && JSON.stringify(mouseAfter) !== JSON.stringify(mouseBefore),
+    `Сортировка: мышиный клик не изменил порядок строк или aria-sort (${mouseAriaSort})`,
+  )
+  await mousePage.close()
 } finally {
   await browser.close()
   server.close()
