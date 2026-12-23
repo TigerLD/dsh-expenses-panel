@@ -58,6 +58,11 @@ test('все файлы, импортируемые из упакованных 
   const files = packedFiles()
   assert.ok(files.has('index.js'), 'в пакете должен быть index.js')
   assert.ok(files.has('client.js'), 'в пакете должен быть client.js')
+  assert.equal(
+    Array.from(files).some((file) => file.startsWith('docs/')),
+    false,
+    'docs и скриншоты не должны входить в npm-пакет',
+  )
   for (const file of files) {
     if (!file.endsWith('.js')) continue
     for (const imported of relativeImports(file)) {

@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const DATA_URL = '/expenses-panel/data'
     const NUMBER_LOCALE = 'ru-RU'
     /** Должна совпадать с version в package.json — это проверяется тестом. */
-    const PLUGIN_VERSION = '1.0.5'
+    const PLUGIN_VERSION = '1.0.6'
 
     /**
      * Интерфейс панели всегда русский: один и тот же словарь регистрируется
