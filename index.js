@@ -37,10 +37,20 @@ import {
   TARIFF_HISTORY,
   PRICING_URL,
   RATE_URL,
+  READ_CONCURRENCY,
+  PRICING_TTL_MS,
+  RATE_TTL_MS,
+  ERROR_COOLDOWN_MS,
+  TITLE_TTL_MS,
+  TITLE_MISSING_TTL_MS,
+  FORCED_REFRESH_MIN_INTERVAL_MS,
+  FORCED_RATES_MIN_INTERVAL_MS,
+  RECENT_SESSION_WINDOW_MS,
+  RECENT_SESSION_REFRESH_MS,
 } from './constants.js'
 import { parsePricingMarkdown, parseCbrXml } from './parsers.js'
 import { dayKey, localDayBounds, hostTimeZone, beijingDayKey } from './date-utils.js'
-import { readLimitedBody, fetchBytes } from './fetch-utils.js'
+import { fetchBytes } from './fetch-utils.js'
 import {
   pad,
   folderName,
@@ -63,22 +73,10 @@ import {
   errorText,
   mapLimit,
   measureUsage,
+  checkHolidaysFreshness,
 } from './session-utils.js'
-import { checkHolidaysFreshness } from './session-utils.js'
 
 const ROUTE_PATH = '/expenses-panel/data'
-const READ_CONCURRENCY = 4
-const PRICING_TTL_MS = 6 * 60 * 60 * 1000
-const RATE_TTL_MS = 60 * 60 * 1000
-const FETCH_TIMEOUT_MS = 6000
-const MAX_FETCH_BYTES = 2 * 1024 * 1024
-const ERROR_COOLDOWN_MS = 5 * 60 * 1000
-const TITLE_TTL_MS = 30 * 60 * 1000
-const TITLE_MISSING_TTL_MS = 5 * 60 * 1000
-const FORCED_REFRESH_MIN_INTERVAL_MS = 10 * 1000
-const FORCED_RATES_MIN_INTERVAL_MS = 30 * 1000
-const RECENT_SESSION_WINDOW_MS = 24 * 60 * 60 * 1000
-const RECENT_SESSION_REFRESH_MS = 5 * 60 * 1000
 
 /** Только чтение журналов; транспорт — веб-сервер Harness. */
 export const inject = ['sessionQuery', 'webServer']
