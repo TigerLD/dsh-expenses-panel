@@ -281,12 +281,24 @@ function measureUsage(usage) {
 }
 
 /** Проверяет, не устарел ли список праздников КНР. */
+const HOLIDAYS_WARNING_DAYS = 90
+const DAY_MS = 24 * 60 * 60 * 1000
+
+function holidaysExpireSoon(now = Date.now()) {
+  const latest = Array.from(CN_HOLIDAYS).sort().pop()
+  if (!latest) return true
+  const latestTime = Date.parse(latest + 'T23:59:59+08:00')
+  return !(latestTime - now >= HOLIDAYS_WARNING_DAYS * DAY_MS)
+}
+
 function checkHolidaysFreshness(logger, now = Date.now()) {
   const latest = Array.from(CN_HOLIDAYS).sort().pop()
   if (latest) {
     const latestTime = Date.parse(latest + 'T23:59:59+08:00')
     if (Number.isFinite(latestTime) && now > latestTime) {
       logger?.warn?.('expenses-panel: список праздников КНР устарел (последняя дата %s), добавьте даты для следующих лет', latest)
+    } else if (holidaysExpireSoon(now)) {
+      logger?.warn?.('expenses-panel: список праздников КНР заканчивается (последняя дата %s), добавьте даты для следующих лет', latest)
     }
   }
 }
@@ -323,5 +335,6 @@ export {
   mapLimit,
   measureUsage,
   checkHolidaysFreshness,
+  holidaysExpireSoon,
   shouldRouteV4ProToFlash,
 }

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
-import { checkHolidaysFreshness, shouldRouteV4ProToFlash } from '../session-utils.js'
+import { checkHolidaysFreshness, holidaysExpireSoon, shouldRouteV4ProToFlash } from '../session-utils.js'
 
 const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
 const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
@@ -199,6 +199,35 @@ test('устаревший список праздников КНР попада
   warnings.length = 0
   checkHolidaysFreshness(logger, Date.UTC(2026, 11, 23))
   assert.equal(warnings.length, 0)
+
+  warnings.length = 0
+  checkHolidaysFreshness(logger, Date.UTC(2027, 6, 10))
+  assert.equal(warnings.length, 1)
+  assert.match(String(warnings[0][0]), /заканчивается/)
+})
+
+test('payload.holidaysExpireSoon предупреждает за 90 дней до конца списка', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'holidays', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({ session: { id: 'holidays', createdAt: ts }, events: [] }),
+  })
+
+  t.mock.timers.setTime(Date.UTC(2027, 6, 1))
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data')
+    assert.equal(payload.holidaysExpireSoon, false)
+    assert.equal(holidaysExpireSoon(Date.UTC(2027, 6, 1)), false)
+  })
+
+  t.mock.timers.setTime(Date.UTC(2027, 6, 10))
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data')
+    assert.equal(payload.holidaysExpireSoon, true)
+    assert.equal(holidaysExpireSoon(Date.UTC(2027, 6, 10)), true)
+  })
 })
 
 test('граница маршрутизации v4-pro на Flash 14.09.2026 04:00 UTC', () => {

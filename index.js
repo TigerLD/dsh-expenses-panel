@@ -74,6 +74,7 @@ import {
   mapLimit,
   measureUsage,
   checkHolidaysFreshness,
+  holidaysExpireSoon,
 } from './session-utils.js'
 
 const ROUTE_PATH = '/expenses-panel/data'
@@ -365,6 +366,7 @@ export function apply(ctx) {
       sessions,
       pricing: pricingPayload(),
       rate: ratePayload(),
+      holidaysExpireSoon: holidaysExpireSoon(),
     }
   }
 

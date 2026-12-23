@@ -80,6 +80,7 @@ window.__ModuleLoader__.load({
       inputBreakdown: 'Без кэша: {miss}; из кэша: {hit}; запись в кэш: {write}',
       colInputTitle: 'Входные токены: без кэша, из кэша и запись в кэш',
       costNote: 'Оценка: токены × тариф DeepSeek × курс ЦБ; вход с кэшем и без кэша считается по разным ценам.',
+      holidaysExpireSoonNote: 'Список праздников КНР заканчивается — обновите его для следующих лет.',
       rateLine: 'Курс ЦБ: {rate} ₽/$',
       rateLineDated: 'Курс ЦБ: {rate} ₽/$ на {date}',
       rateUnavailable: 'Курс ЦБ: нет данных',
@@ -852,6 +853,9 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing, props.timeZone)),
         h('div', { className: 'dxp-rates-note' }, text('costNote')),
+        props.holidaysExpireSoon
+          ? h('div', { className: 'dxp-rates-note' }, text('holidaysExpireSoonNote'))
+          : null,
         props.timeZone
           ? h('div', { className: 'dxp-rates-note' }, text('timezoneNote'))
           : null,
@@ -1303,7 +1307,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dxp-body' },
           h('div', { className: 'dxp-inner' },
             banner,
-            data ? h(SourceInfo, { pricing, rate, timeZone }) : null,
+            data ? h(SourceInfo, { pricing, rate, timeZone, holidaysExpireSoon: data.holidaysExpireSoon === true }) : null,
             data ? h(TariffDetails, { pricing, timeZone, historicalKeys }) : null,
             cards,
             data && rows.length ? h(ModelSummary, { items: modelItems }) : null,
