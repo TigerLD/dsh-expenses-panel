@@ -64,6 +64,7 @@ import {
   mapLimit,
   measureUsage,
 } from './session-utils.js'
+import { checkHolidaysFreshness } from './session-utils.js'
 
 const ROUTE_PATH = '/expenses-panel/data'
 const READ_CONCURRENCY = 4
@@ -83,6 +84,7 @@ const RECENT_SESSION_REFRESH_MS = 5 * 60 * 1000
 export const inject = ['sessionQuery', 'webServer']
 
 export function apply(ctx) {
+  checkHolidaysFreshness(ctx.logger)
   /** id -> { row, live }: законченный журнал читается один раз. */
   const cache = new Map()
   let cacheDay = null
@@ -205,14 +207,18 @@ export function apply(ctx) {
     )
   }
 
-  function pricingPayload() {
-    const models = Object.assign({}, pricingState.data.models)
-    for (const entry of TARIFF_HISTORY) {
-      for (const name of Object.keys(entry.models)) {
-        models[historicalTariffKey(name, entry.effectiveFromUtc)] = entry.models[name]
-      }
-    }
-    return {
+ function pricingPayload() {
+   const models = Object.assign({}, pricingState.data.models)
+   for (const entry of TARIFF_HISTORY) {
+     for (const name of Object.keys(entry.models)) {
+        const key = historicalTariffKey(name, entry.effectiveFromUtc)
+        models[key] = { ...entry.models[name] }
+        if (entry.assumption) {
+          models[key].assumption = true
+        }
+     }
+   }
+   return {
       source: pricingState.data.source,
       fetchedAt: pricingState.fetchedAt || null,
       live: pricingState.live,

@@ -275,6 +275,18 @@ function measureUsage(usage) {
   return { skipped, tokens }
 }
 
+/** Проверяет, не устарел ли список праздников КНР. */
+function checkHolidaysFreshness(logger) {
+  const now = Date.now()
+  const latest = Array.from(CN_HOLIDAYS).sort().pop()
+  if (latest) {
+    const latestTime = Date.parse(latest + 'T23:59:59+08:00')
+    if (Number.isFinite(latestTime) && now > latestTime) {
+      logger?.warn?.('expenses-panel: список праздников КНР устарел (последняя дата %s), добавьте даты для следующих лет', latest)
+    }
+  }
+}
+
 export {
   pad,
   folderName,
@@ -297,4 +309,5 @@ export {
   errorText,
   mapLimit,
   measureUsage,
+  checkHolidaysFreshness,
 }
