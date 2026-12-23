@@ -572,3 +572,8 @@ test('период применяется к сводке по моделям и
   assert.equal(helpers.periodSummaryLabel('30d'), 'сессии с активностью за 30 дней')
   assert.equal(helpers.periodSummaryLabel('all'), 'за всё время')
 })
+
+test('колонки пик и непик в сводке подписаны в рублях', () => {
+  assert.equal(helpers.text('peakRub'), 'Пик, ₽')
+  assert.equal(helpers.text('offPeakRub'), 'Непик, ₽')
+})
