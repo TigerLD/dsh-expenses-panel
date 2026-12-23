@@ -1219,6 +1219,10 @@ window.__ModuleLoader__.load({
         () => filterRows(rows, { query, period, now, timeZone }),
         [rows, query, period, now, timeZone, generatedAt],
       )
+      const visibleScope = React.useMemo(
+        () => ({ rows, query, period, timeZone }),
+        [rows, query, period, timeZone],
+      )
       const sortedRows = React.useMemo(
         () => sortRows(filteredRows, sortKey, sortDir, pricing, usdRub),
         [filteredRows, sortKey, sortDir, pricing, usdRub],
@@ -1231,7 +1235,7 @@ window.__ModuleLoader__.load({
         () => modelSummary(filteredRows, pricing, usdRub),
         [filteredRows, pricing, usdRub],
       )
-      const visibleCount = visibleState.source === filteredRows ? visibleState.count : ROW_BATCH
+      const visibleCount = visibleState.source === visibleScope ? visibleState.count : ROW_BATCH
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
 
       const busyRef = React.useRef(false)
@@ -1461,8 +1465,8 @@ window.__ModuleLoader__.load({
             className: 'dxp-btn',
             type: 'button',
             onClick: () => setVisibleState((previous) => ({
-              source: filteredRows,
-              count: (previous.source === filteredRows ? previous.count : ROW_BATCH) + ROW_BATCH,
+              source: visibleScope,
+              count: (previous.source === visibleScope ? previous.count : ROW_BATCH) + ROW_BATCH,
             })),
           }, text('showMore', { count: Math.min(ROW_BATCH, sortedRows.length - visibleCount) })),
         )
