@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ru" class="theme-light">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Расходы — стенд</title>
+    <link rel="stylesheet" href="./stand.css" />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script src="./vendor/react.production.min.js"></script>
+    <script src="./vendor/react-dom.production.min.js"></script>
+    <script src="./mock-data.js"></script>
+    <script>
+      ;(function () {
+        const params = new URLSearchParams(location.search)
+        const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
+        const state = params.get('state') || 'data'
+        document.documentElement.className = 'theme-' + theme
+        window.__ModuleLoader__ = {
+          load(entry) {
+            window.__CLIENT_ENTRY__ = entry
+          },
+        }
+        window.fetch = function () {
+          if (state === 'loading') return new Promise(function () {})
+          if (state === 'error') {
+            return Promise.resolve({
+              ok: false,
+              status: 500,
+              async json() {
+                return { error: 'mock network error' }
+              },
+            })
+          }
+          const payload = window.__MOCK_PAYLOAD__
+          if (state === 'empty') {
+            return Promise.resolve({
+              ok: true,
+              async json() {
+                return { ...payload, sessions: [], skippedUsage: 0 }
+              },
+            })
+          }
+          return Promise.resolve({
+            ok: true,
+            async json() {
+              return payload
+            },
+          })
+        }
+      })()
+    </script>
+    <script src="../../client.js"></script>
+    <script>
+      ;(function () {
+        const entry = window.__CLIENT_ENTRY__
+        if (!entry) throw new Error('client entry not registered')
+        const React = window.React
+        const plugin = entry.factory(function (name) {
+          if (name === 'react') return React
+          throw new Error('unknown require: ' + name)
+        })
+        const registered = {}
+        const ctx = {
+          effect(fn) {
+            const dispose = fn()
+            return typeof dispose === 'function' ? dispose : function () {}
+          },
+          slots: {
+            inject(_name, callback) {
+              return callback()
+            },
+            register(definition, component) {
+              registered[definition.name] = component
+              return function () {}
+            },
+          },
+        }
+        plugin.apply(ctx)
+        const root = ReactDOM.createRoot(document.getElementById('root'))
+        root.render(React.createElement(registered.main))
+      })()
+    </script>
+  </body>
+</html>
