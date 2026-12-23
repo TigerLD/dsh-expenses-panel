@@ -63,6 +63,7 @@ window.__ModuleLoader__.load({
       sortLabel: 'Сортировка',
       sortAscending: 'По возрастанию',
       sortDescending: 'По убыванию',
+      showMore: 'Показать ещё ({count})',
       periodToday: 'Сегодня',
       period7: '7 дней',
       period30: '30 дней',
@@ -530,23 +531,29 @@ window.__ModuleLoader__.load({
       const today = period === 'today' ? dayKeyInZone(timeZone, now) : null
       return rows.filter((row) => {
         if (!row) return false
-        if (query) {
-          const haystack = [
-            sessionTitle(row),
-            row.folder,
-            row.id,
-            ...(Array.isArray(row.modelNames) ? row.modelNames : []),
-          ]
-            .filter(Boolean)
-            .join(' ')
-            .toLowerCase()
-          if (haystack.indexOf(query) < 0) return false
-        }
         const activeAt = count(row.lastActiveAt) || count(row.createdAt)
         if (today) {
-          return dayKeyInZone(timeZone, activeAt) === today
+          if (dayKeyInZone(timeZone, activeAt) !== today) return false
+        } else if (since != null && activeAt < since) {
+          return false
         }
-        if (since != null && activeAt < since) return false
+        if (query) {
+          let haystack = ''
+          const append = (value) => {
+            if (!value) return
+            haystack += (haystack ? ' ' : '') + value
+          }
+          append(sessionTitle(row))
+          append(row.folder)
+          append(row.id)
+          if (Array.isArray(row.modelNames)) {
+            for (let index = 0; index < row.modelNames.length; index += 1) {
+              append(row.modelNames[index])
+            }
+          }
+          haystack = haystack.toLowerCase()
+          if (haystack.indexOf(query) < 0) return false
+        }
         return true
       })
     }
@@ -554,41 +561,47 @@ window.__ModuleLoader__.load({
     function sortRows(rows, key, direction, pricing, usdRub) {
       const dir = direction === 'asc' ? 1 : -1
       const sortKey = key || 'date'
-      const withIndex = rows.map((row, index) => ({ row, index }))
-      withIndex.sort((left, right) => {
-        const a = left.row
-        const b = right.row
-        let av
-        let bv
-        if (sortKey === 'session') {
-          av = sessionTitle(a)
-          bv = sessionTitle(b)
-          const result = String(av).localeCompare(String(bv), 'ru')
+      const length = rows.length
+      if (!length) return []
+      const decorated = new Array(length)
+      if (sortKey === 'session') {
+        for (let index = 0; index < length; index += 1) {
+          decorated[index] = {
+            row: rows[index],
+            index,
+            value: String(sessionTitle(rows[index])),
+          }
+        }
+        decorated.sort((left, right) => {
+          const result = left.value.localeCompare(right.value, 'ru')
           return result !== 0 ? result * dir : left.index - right.index
-        }
+        })
+      } else {
+        let read
         if (sortKey === 'cost') {
-          av = costOfUsage(a.models, pricing, usdRub).rub
-          bv = costOfUsage(b.models, pricing, usdRub).rub
+          read = (row) => costOfUsage(row.models, pricing, usdRub).rub
         } else if (sortKey === 'input') {
-          av = totalInputTokens(a)
-          bv = totalInputTokens(b)
+          read = (row) => totalInputTokens(row)
         } else if (sortKey === 'output') {
-          av = count(a.output)
-          bv = count(b.output)
+          read = (row) => count(row.output)
         } else if (sortKey === 'requests') {
-          av = count(a.requests)
-          bv = count(b.requests)
+          read = (row) => count(row.requests)
         } else if (sortKey === 'tools') {
-          av = count(a.toolCalls)
-          bv = count(b.toolCalls)
+          read = (row) => count(row.toolCalls)
         } else {
-          av = count(a.lastActiveAt) || count(a.createdAt)
-          bv = count(b.lastActiveAt) || count(b.createdAt)
+          read = (row) => count(row.lastActiveAt) || count(row.createdAt)
         }
-        if (av === bv) return left.index - right.index
-        return (av < bv ? -1 : 1) * dir
-      })
-      return withIndex.map((item) => item.row)
+        for (let index = 0; index < length; index += 1) {
+          decorated[index] = { row: rows[index], index, value: read(rows[index]) }
+        }
+        decorated.sort((left, right) => {
+          if (left.value === right.value) return left.index - right.index
+          return (left.value < right.value ? -1 : 1) * dir
+        })
+      }
+      const result = new Array(length)
+      for (let index = 0; index < length; index += 1) result[index] = decorated[index].row
+      return result
     }
 
     function modelSummary(rows, pricing, usdRub) {
@@ -1167,6 +1180,7 @@ window.__ModuleLoader__.load({
     })
 
     const EMPTY_ROWS = []
+    const ROW_BATCH = 200
 
     function useNow(intervalMs) {
       const [now, setNow] = React.useState(() => Date.now())
@@ -1191,6 +1205,7 @@ window.__ModuleLoader__.load({
       const [period, setPeriod] = React.useState('all')
       const [sortKey, setSortKey] = React.useState('date')
       const [sortDir, setSortDir] = React.useState('desc')
+      const [visibleState, setVisibleState] = React.useState({ source: null, count: ROW_BATCH })
 
       const allTotals = React.useMemo(() => aggregateRows(rows, (row) => row), [rows])
       const todayTotals = React.useMemo(() => aggregateRows(rows, (row) => row.today), [rows])
@@ -1213,9 +1228,10 @@ window.__ModuleLoader__.load({
         [filteredRows],
       )
       const modelItems = React.useMemo(
-        () => modelSummaryForPeriod(rows, { query, period, now, timeZone }, pricing, usdRub),
-        [rows, query, period, now, timeZone, generatedAt, pricing, usdRub],
+        () => modelSummary(filteredRows, pricing, usdRub),
+        [filteredRows, pricing, usdRub],
       )
+      const visibleCount = visibleState.source === filteredRows ? visibleState.count : ROW_BATCH
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
 
       const busyRef = React.useRef(false)
@@ -1428,7 +1444,7 @@ window.__ModuleLoader__.load({
                 sortHeader('cost', text('colCost'), true),
               ),
             ),
-            h('tbody', null, sortedRows.map((row) => h(Row, {
+            h('tbody', null, sortedRows.slice(0, visibleCount).map((row) => h(Row, {
               key: row.id,
               row,
               pricing,
@@ -1436,6 +1452,19 @@ window.__ModuleLoader__.load({
               timeZone,
             }))),
           ),
+        )
+        : null
+
+      const showMore = sortedRows.length > visibleCount
+        ? h('div', { className: 'dxp-show-more' },
+          h('button', {
+            className: 'dxp-btn',
+            type: 'button',
+            onClick: () => setVisibleState((previous) => ({
+              source: filteredRows,
+              count: (previous.source === filteredRows ? previous.count : ROW_BATCH) + ROW_BATCH,
+            })),
+          }, text('showMore', { count: Math.min(ROW_BATCH, sortedRows.length - visibleCount) })),
         )
         : null
 
@@ -1504,6 +1533,7 @@ window.__ModuleLoader__.load({
             empty,
             emptyFiltered,
             table,
+            showMore,
             data
               ? h('section', { className: 'dxp-tech' },
                 h('h2', { className: 'dxp-tech-title' }, text('methodTitle')),
@@ -1592,6 +1622,7 @@ window.__ModuleLoader__.load({
       '.dxp-model-table th{padding:6px 10px}',
       '.dxp-model-table td{padding:6px 10px}',
       '.dxp-table-scroll{overflow-x:auto}',
+      '.dxp-show-more{display:flex;justify-content:center;margin:10px 0 14px}',
       '.dxp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:6px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
       '.dxp-mobile-sort{display:none}',
       '.dxp-input,.dxp-select{height:36px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;padding:0 10px}',

@@ -490,6 +490,65 @@ try {
     await mobilePage.close()
   }
 
+  const largePage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  await largePage.addInitScript(() => {
+    let stored
+    Object.defineProperty(window, '__MOCK_PAYLOAD__', {
+      configurable: true,
+      get() {
+        return stored
+      },
+      set(value) {
+        if (value && Array.isArray(value.sessions) && value.sessions.length) {
+          const template = value.sessions[0]
+          const now = Date.now()
+          value = {
+            ...value,
+            skippedUsage: 0,
+            sessions: Array.from({ length: 250 }, (_, index) => ({
+              ...template,
+              id: 'large-' + index,
+              title: 'Large session ' + index,
+              folder: 'project-' + (index % 10),
+              createdAt: now - (index % 60) * 86400000,
+              lastActiveAt: now - (index % 45) * 86400000,
+            })),
+          }
+        }
+        stored = value
+      },
+    })
+  })
+  await largePage.goto(`${origin}/docs/stand/index.html?state=data&theme=light`, { waitUntil: 'load' })
+  await largePage.waitForFunction(
+    () => document.querySelectorAll('.dxp-sessions-table tbody tr').length === 200,
+  )
+  const showMore = largePage.locator('.dxp-show-more button')
+  check(await showMore.isVisible(), 'Большой список: должна быть кнопка «Показать ещё»')
+  check(
+    (await largePage.locator('.dxp-sessions-table tbody tr').count()) === 200,
+    'Большой список: первая порция должна содержать 200 строк',
+  )
+  await showMore.click()
+  await largePage.waitForFunction(
+    () => document.querySelectorAll('.dxp-sessions-table tbody tr').length === 250,
+  )
+  check(
+    (await largePage.locator('.dxp-show-more').count()) === 0,
+    'Большой список: после показа всех строк кнопка должна исчезнуть',
+  )
+  const exportLabel = await largePage.locator('.dxp-toolbar .dxp-btn', { hasText: 'Скачать CSV' }).textContent()
+  check(
+    /250/.test(exportLabel || ''),
+    'Большой список: CSV должен экспортировать все 250 строк, а не только видимую порцию',
+  )
+  await largePage.locator('.dxp-sort-btn', { hasText: 'Стоимость' }).first().click()
+  check(
+    (await largePage.locator('.dxp-sessions-table tbody tr').count()) === 250,
+    'Большой список: сортировка не должна сбрасывать уже показанные строки',
+  )
+  await largePage.close()
+
   const clockPage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
   await clockPage.clock.install({ time: new Date(Date.UTC(2026, 11, 23, 23, 59, 30)) })
   await clockPage.goto(`${origin}/docs/stand/index.html?state=data&theme=light`, { waitUntil: 'load' })

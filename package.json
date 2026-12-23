@@ -10,7 +10,9 @@
   },
   "homepage": "https://github.com/TigerLD/dsh-expenses-panel#readme",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "bench": "node --expose-gc scripts/bench.mjs",
+    "bench:ui": "node scripts/bench-ui.mjs"
   },
   "engines": {
     "dsh": "^0.3.0-rc.2",

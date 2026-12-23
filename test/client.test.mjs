@@ -802,3 +802,106 @@ test('бейдж допущения не зависит от фильтра ст
   assert.equal(helpers.isAssumptionPrice('historical', {}, new Set(['historical'])), true)
   assert.equal(helpers.isAssumptionPrice('current', {}, new Set()), false)
 })
+
+test('предвычисленная сортировка сохраняет порядок для всех ключей и при равенстве', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const row = (id, input, title, output = 0, requests = 0, tools = 0) => ({
+    id,
+    title,
+    input,
+    output,
+    requests,
+    toolCalls: tools,
+    lastActiveAt: { a: 10, b: 30, c: 20 }[id],
+    models: {
+      'deepseek-flash': {
+        peak: { ...zero, input, output },
+        offPeak: zero,
+      },
+    },
+  })
+  const rows = [
+    row('a', 1000000, 'Zulu', 0, 2, 1),
+    row('b', 2000000, 'Alpha', 5, 4, 3),
+    row('c', 1000000, 'Mike', 1, 1, 2),
+  ]
+
+  assert.deepEqual(
+    helpers.sortRows(rows, 'cost', 'desc', PRICING, 100).map((item) => item.id),
+    ['b', 'c', 'a'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'cost', 'asc', PRICING, 100).map((item) => item.id),
+    ['a', 'c', 'b'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'output', 'desc', PRICING, 100).map((item) => item.id),
+    ['b', 'c', 'a'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'requests', 'asc', PRICING, 100).map((item) => item.id),
+    ['c', 'a', 'b'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'tools', 'desc', PRICING, 100).map((item) => item.id),
+    ['b', 'c', 'a'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'session', 'asc', PRICING, 100).map((item) => item.id),
+    ['b', 'c', 'a'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'date', 'asc', PRICING, 100).map((item) => item.id),
+    ['a', 'c', 'b'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(
+      [row('first-tie', 1000000, 'First'), row('second-tie', 1000000, 'Second')],
+      'cost',
+      'asc',
+      PRICING,
+      100,
+    ).map((item) => item.id),
+    ['first-tie', 'second-tie'],
+  )
+  assert.deepEqual(rows.map((item) => item.id), ['a', 'b', 'c'])
+})
+
+test('фильтр применяет период и поиск как пересечение условий', () => {
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0)
+  const day = 24 * 60 * 60 * 1000
+  const rows = [
+    { id: 'old-needle', title: 'needle old', lastActiveAt: now - 8 * day },
+    { id: 'new-other', title: 'other new', lastActiveAt: now - day },
+    { id: 'new-needle', title: 'Needle new', lastActiveAt: now - 2 * day },
+  ]
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: 'needle', period: '7d', now, timeZone: 'UTC' }).map((item) => item.id),
+    ['new-needle'],
+  )
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: 'needle', period: 'all', now, timeZone: 'UTC' }).map((item) => item.id),
+    ['old-needle', 'new-needle'],
+  )
+})
+
+test('сводка по уже отфильтрованным строкам совпадает с modelSummaryForPeriod', () => {
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0)
+  const day = 24 * 60 * 60 * 1000
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const rows = [
+    {
+      id: 'old', title: 'other', lastActiveAt: now - 10 * day,
+      models: { 'deepseek-flash': { peak: { ...zero, input: 1000000 }, offPeak: zero } },
+    },
+    {
+      id: 'recent', title: 'needle', lastActiveAt: now - day,
+      models: { 'deepseek-flash': { peak: { ...zero, input: 500000 }, offPeak: zero } },
+    },
+  ]
+  const options = { query: 'needle', period: '7d', now, timeZone: 'UTC' }
+  assert.deepEqual(
+    helpers.modelSummary(helpers.filterRows(rows, options), PRICING, 100),
+    helpers.modelSummaryForPeriod(rows, options, PRICING, 100),
+  )
+})
