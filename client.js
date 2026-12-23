@@ -66,6 +66,10 @@ window.__ModuleLoader__.load({
       exportCsv: 'Скачать CSV',
       exportCsvCount: 'Скачать CSV ({count} строк)',
       modelsTitle: 'Расходы по моделям',
+      periodSummaryAll: 'за всё время',
+      periodSummaryToday: 'сессии с активностью сегодня',
+      periodSummary7: 'сессии с активностью за 7 дней',
+      periodSummary30: 'сессии с активностью за 30 дней',
       unreadable: 'лог не читается',
       subagent: 'подагент',
       unknownModel: 'модель неизвестна',
@@ -605,6 +609,17 @@ window.__ModuleLoader__.load({
       return result
     }
 
+    function modelSummaryForPeriod(rows, options, pricing, usdRub) {
+      return modelSummary(filterRows(rows, options), pricing, usdRub)
+    }
+
+    function periodSummaryLabel(period) {
+      if (period === 'today') return text('periodSummaryToday')
+      if (period === '7d') return text('periodSummary7')
+      if (period === '30d') return text('periodSummary30')
+      return text('periodSummaryAll')
+    }
+
     function collectHistoricalKeys(rows) {
       const keys = new Set()
       for (const row of rows || []) {
@@ -974,8 +989,11 @@ window.__ModuleLoader__.load({
     function ModelSummary(props) {
       const items = props.items || []
       if (!items.length) return null
+      const periodLabel = props.period ? periodSummaryLabel(props.period) : ''
       return h('section', { className: 'dxp-model-section' },
-        h('h2', { className: 'dxp-section-title' }, text('modelsTitle')),
+        h('h2', { className: 'dxp-section-title' },
+          text('modelsTitle') + (periodLabel ? ' — ' + periodLabel : ''),
+        ),
         h('div', { className: 'dxp-table-scroll' },
           h('table', { className: 'dxp-table dxp-model-table' },
             h('thead', null,
@@ -1092,8 +1110,8 @@ window.__ModuleLoader__.load({
         [filteredRows],
       )
       const modelItems = React.useMemo(
-        () => modelSummary(rows, pricing, usdRub),
-        [rows, pricing, usdRub],
+        () => modelSummaryForPeriod(rows, { query, period, now, timeZone }, pricing, usdRub),
+        [rows, query, period, timeZone, generatedAt, pricing, usdRub],
       )
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
 
@@ -1326,7 +1344,7 @@ window.__ModuleLoader__.load({
             data ? h(SourceInfo, { pricing, rate, timeZone, holidaysExpireSoon: data.holidaysExpireSoon === true }) : null,
             data ? h(TariffDetails, { pricing, timeZone, historicalKeys }) : null,
             cards,
-            data && rows.length ? h(ModelSummary, { items: modelItems }) : null,
+            data && modelItems.length ? h(ModelSummary, { items: modelItems, period }) : null,
             missingNotice,
             partial,
             skippedUsageNotice,
@@ -1526,7 +1544,9 @@ window.__ModuleLoader__.load({
         formatTokens,
         modelLabel,
         modelSummary,
+        modelSummaryForPeriod,
         peakRuleText,
+        periodSummaryLabel,
         rateSummary,
         rowHasHistorical,
         sessionMeta,

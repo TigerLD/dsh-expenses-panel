@@ -543,3 +543,32 @@ test('видимый CSV учитывает поиск, период и сорт
   )
   assert.equal(helpers.text('exportCsvCount', { count: 2 }), 'Скачать CSV (2 строк)')
 })
+
+test('период применяется к сводке по моделям и подписан в её заголовке', () => {
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0)
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const makeRow = (id, daysAgo, input) => ({
+    id,
+    title: id,
+    lastActiveAt: now - daysAgo * 24 * 60 * 60 * 1000,
+    createdAt: now - 20 * 24 * 60 * 60 * 1000,
+    models: {
+      'deepseek-flash': {
+        peak: { ...zero, input },
+        offPeak: { ...zero },
+      },
+    },
+  })
+  const rows = [makeRow('recent', 1, 1000000), makeRow('old', 10, 500000)]
+  const recent = helpers.modelSummaryForPeriod(
+    rows,
+    { query: '', period: '7d', now, timeZone: 'UTC' },
+    PRICING,
+    100,
+  )
+  assert.equal(recent.length, 1)
+  assert.equal(recent[0].input, 1000000)
+  assert.equal(helpers.periodSummaryLabel('7d'), 'сессии с активностью за 7 дней')
+  assert.equal(helpers.periodSummaryLabel('30d'), 'сессии с активностью за 30 дней')
+  assert.equal(helpers.periodSummaryLabel('all'), 'за всё время')
+})
