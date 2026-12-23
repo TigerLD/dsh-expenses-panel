@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
-import { parseCbrXml, parsePricingMarkdown } from '../index.js'
+import { parseCbrXml, parsePricingMarkdown } from '../parsers.js'
 
 const fixture = readFileSync(new URL('./fixtures/pricing.md', import.meta.url), 'utf8')
 

@@ -1,0 +1,300 @@
+/**
+ * Утилиты обработки сессий: токены, модели, тарифы, агрегация.
+ * Вынесены из index.js.
+ */
+
+import {
+  PEAK_PRICING_START_UTC,
+  CURRENT_TARIFF_START_UTC,
+  DEFAULT_PEAK_WINDOWS,
+  DEFAULT_PEAK_WEEKDAYS,
+  CN_HOLIDAYS,
+  BEFORE_PEAK_GROUP,
+  DEEPSEEK_DIRECT_PROVIDERS,
+  UNKNOWN_PROVIDER,
+  MODEL_KEY_SEP,
+  TARIFF_HISTORY,
+} from './constants.js'
+import { beijingDayKey } from './date-utils.js'
+
+function pad(value) {
+  return value < 10 ? '0' + value : String(value)
+}
+
+function folderName(path) {
+  if (typeof path !== 'string' || !path) return null
+  const parts = path.split(/[\\/]+/).filter(Boolean)
+  return parts.length ? parts[parts.length - 1] : null
+}
+
+function emptyTokens() {
+  return { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+}
+
+function emptyTotals() {
+  return {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 0,
+    toolCalls: 0,
+    models: {},
+  }
+}
+
+function addTokens(target, tokens) {
+  target.input += tokens.input
+  target.cacheRead += tokens.cacheRead
+  target.cacheWrite += tokens.cacheWrite
+  target.output += tokens.output
+}
+
+function hasTokens(tokens) {
+  return !!(tokens && (tokens.input || tokens.cacheRead || tokens.cacheWrite || tokens.output))
+}
+
+function addModelUsage(groups, model, rateKey, tokens) {
+  if (!hasTokens(tokens)) return
+  let byRate = groups[model]
+  if (!byRate) byRate = groups[model] = { peak: emptyTokens(), offPeak: emptyTokens() }
+  const target = byRate[rateKey] || byRate.offPeak
+  target.input += tokens.input
+  target.cacheRead += tokens.cacheRead
+  target.cacheWrite += tokens.cacheWrite
+  target.output += tokens.output
+}
+
+function isPeakTime(time, pricing) {
+  if (CN_HOLIDAYS.has(beijingDayKey(time))) return false
+  const date = new Date(time)
+  const weekdays = Array.isArray(pricing.peakWeekdays) ? pricing.peakWeekdays : DEFAULT_PEAK_WEEKDAYS
+  if (weekdays.indexOf(date.getUTCDay()) === -1) return false
+  const minutes = date.getUTCHours() * 60 + date.getUTCMinutes()
+  const windows = Array.isArray(pricing.peakWindowsUtc) ? pricing.peakWindowsUtc : DEFAULT_PEAK_WINDOWS
+  for (const window of windows) {
+    if (!Array.isArray(window) || window.length < 2) continue
+    if (minutes >= window[0] && minutes < window[1]) return true
+  }
+  return false
+}
+
+/** Модель и провайдер берутся из источника сообщения ассистента. */
+function eventModel(event) {
+  const message = event && event.data && event.data.message
+  const source = message && message.source
+  const model =
+    source && typeof source.model === 'string' && source.model.trim()
+      ? source.model.trim().toLowerCase()
+      : 'unknown'
+  const provider =
+    source && typeof source.provider === 'string' && source.provider.trim()
+      ? source.provider.trim().toLowerCase()
+      : ''
+  return { provider, model }
+}
+
+/**
+ * Официальные тарифы DeepSeek применимы к прямым провайдерам DeepSeek.
+ * Для остальных провайдеров провайдер входит в ключ, поэтому клиент не
+ * сопоставит такую модель с тарифами DeepSeek.
+ */
+function isDirectDeepSeekProvider(provider) {
+  return DEEPSEEK_DIRECT_PROVIDERS.has(provider)
+}
+
+function modelKey(info) {
+  if (isDirectDeepSeekProvider(info.provider)) return info.model
+  return (info.provider || UNKNOWN_PROVIDER) + MODEL_KEY_SEP + info.model
+}
+
+function modelDisplayName(info) {
+  if (info.model === 'unknown') return info.model
+  if (isDirectDeepSeekProvider(info.provider)) return info.model
+  return (info.provider || UNKNOWN_PROVIDER) + '/' + info.model
+}
+
+function tariffHistoryFor(time) {
+  if (time >= CURRENT_TARIFF_START_UTC) return null
+  let found = null
+  for (const entry of TARIFF_HISTORY) {
+    if (entry.effectiveFromUtc <= time) found = entry
+  }
+  return found
+}
+
+function historicalModelMatch(model, models) {
+  if (models[model]) return model
+  const names = Object.keys(models)
+  if (/(^|[-_.])flash($|[-_.0-9])/.test(model)) {
+    return names.find((name) => /(^|[-_.])flash($|[-_.0-9])/.test(name)) || null
+  }
+  if (/(^|[-_.])pro($|[-_.0-9])/.test(model)) {
+    return names.find((name) => /(^|[-_.])pro($|[-_.0-9])/.test(name)) || null
+  }
+  return null
+}
+
+function historicalTariffKey(model, effectiveFromUtc) {
+  return model + '@' + new Date(effectiveFromUtc).toISOString().slice(0, 10)
+}
+
+/** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
+function baseRow(header) {
+  const createdAt =
+    typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : 0
+  return {
+    id: header.id,
+    createdAt,
+    lastActiveAt: createdAt,
+    folder: folderName(header.cwd),
+    origin: header.origin || null,
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 0,
+    toolCalls: 0,
+    models: {},
+    modelNames: [],
+    today: emptyTotals(),
+    skippedUsage: 0,
+    error: null,
+  }
+}
+
+function foldSession(header, events, context) {
+  const row = baseRow(header)
+  const today = row.today
+  const seenModels = new Set()
+  const list = Array.isArray(events) ? events : []
+  for (let index = 0; index < list.length; index += 1) {
+    const event = list[index]
+    if (!event || typeof event.type !== 'string') continue
+    const time =
+      typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : row.lastActiveAt
+    if (time > row.lastActiveAt) row.lastActiveAt = time
+    const isToday = time >= context.todayStart && time < context.todayEnd
+
+    if (event.type === 'tool/call') {
+      row.toolCalls += 1
+      if (isToday) today.toolCalls += 1
+      continue
+    }
+    if (event.type !== 'assistant/message') continue
+
+    row.requests += 1
+    if (isToday) today.requests += 1
+
+    const info = eventModel(event)
+    const model = modelKey(info)
+    if (info.model !== 'unknown' && !seenModels.has(model)) {
+      seenModels.add(model)
+      row.modelNames.push(modelDisplayName(info))
+    }
+
+    const data = event.data || null
+    const usage = data && data.usage ? data.usage : null
+    if (!usage) continue
+    const measured = measureUsage(usage)
+    row.skippedUsage += measured.skipped
+    const tokens = measured.tokens
+    if (!hasTokens(tokens)) continue
+
+    addTokens(row, tokens)
+    const beforePeakPricing = time < PEAK_PRICING_START_UTC
+    let usageGroup = beforePeakPricing ? BEFORE_PEAK_GROUP : model
+    if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider)) {
+      const period = tariffHistoryFor(time)
+      if (period) {
+        const matched = historicalModelMatch(info.model, period.models)
+        usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
+      }
+    }
+    const rateKey = beforePeakPricing ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
+    addModelUsage(row.models, usageGroup, rateKey, tokens)
+    if (isToday) {
+      addTokens(today, tokens)
+      addModelUsage(today.models, usageGroup, rateKey, tokens)
+    }
+  }
+  return row
+}
+
+function blankRow(header, message) {
+  return Object.assign(baseRow(header), { error: message })
+}
+
+function errorText(error) {
+  if (!error) return 'неизвестная ошибка'
+  if (typeof error === 'string') return error
+  if (typeof error.message === 'string' && error.message) return error.message
+  return String(error)
+}
+
+/**
+ * Ограниченный параллелизм: читаем не больше `limit` журналов одновременно,
+ * но порядок результатов сохраняем.
+ */
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length)
+  let cursor = 0
+
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await worker(items[index], index)
+    }
+  }
+
+  const workers = []
+  const size = Math.min(limit, items.length)
+  for (let index = 0; index < size; index += 1) workers.push(run())
+  await Promise.all(workers)
+  return results
+}
+
+function measureUsage(usage) {
+  let skipped = 0
+  function read(name) {
+    const value = usage[name]
+    if (value === undefined || value === null) return 0
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      skipped += 1
+      return 0
+    }
+    return value
+  }
+  const tokens = {
+    input: read('inputTokens'),
+    output: read('outputTokens'),
+    cacheRead: read('cacheReadTokens'),
+    cacheWrite: read('cacheWriteTokens'),
+  }
+  return { skipped, tokens }
+}
+
+export {
+  pad,
+  folderName,
+  emptyTokens,
+  emptyTotals,
+  addTokens,
+  hasTokens,
+  addModelUsage,
+  isPeakTime,
+  eventModel,
+  isDirectDeepSeekProvider,
+  modelKey,
+  modelDisplayName,
+  tariffHistoryFor,
+  historicalModelMatch,
+  historicalTariffKey,
+  baseRow,
+  foldSession,
+  blankRow,
+  errorText,
+  mapLimit,
+  measureUsage,
+}
