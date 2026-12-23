@@ -56,6 +56,14 @@ window.__ModuleLoader__.load({
       colTools: 'Инструменты',
       colCost: 'Стоимость',
       empty: 'Сессий пока нет.',
+      emptyFiltered: 'Нет сессий по заданным условиям.',
+      searchPlaceholder: 'Поиск по сессии, папке или модели',
+      periodLabel: 'Период',
+      periodToday: 'Сегодня',
+      period7: '7 дней',
+      period30: '30 дней',
+      exportCsv: 'Скачать CSV',
+      modelsTitle: 'Расходы по моделям',
       unreadable: 'лог не читается',
       subagent: 'подагент',
       unknownModel: 'модель неизвестна',
@@ -486,6 +494,162 @@ window.__ModuleLoader__.load({
       return Array.from(missing)
     }
 
+    function filterRows(rows, options) {
+      const query = String((options && options.query) || '').trim().toLowerCase()
+      const period = (options && options.period) || 'all'
+      const now = options && Number.isFinite(options.now) ? options.now : Date.now()
+      const timeZone = options && options.timeZone
+      const dayMs = 24 * 60 * 60 * 1000
+      const since =
+        period === '7d' ? now - 7 * dayMs : period === '30d' ? now - 30 * dayMs : null
+      const today = period === 'today' ? dayKeyInZone(timeZone, now) : null
+      return rows.filter((row) => {
+        if (!row) return false
+        if (query) {
+          const haystack = [
+            sessionTitle(row),
+            row.folder,
+            row.id,
+            ...(Array.isArray(row.modelNames) ? row.modelNames : []),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+          if (haystack.indexOf(query) < 0) return false
+        }
+        const activeAt = count(row.lastActiveAt) || count(row.createdAt)
+        if (today) {
+          return dayKeyInZone(timeZone, activeAt) === today
+        }
+        if (since != null && activeAt < since) return false
+        return true
+      })
+    }
+
+    function sortRows(rows, key, direction, pricing, usdRub) {
+      const dir = direction === 'asc' ? 1 : -1
+      const sortKey = key || 'date'
+      const withIndex = rows.map((row, index) => ({ row, index }))
+      withIndex.sort((left, right) => {
+        const a = left.row
+        const b = right.row
+        let av
+        let bv
+        if (sortKey === 'session') {
+          av = sessionTitle(a)
+          bv = sessionTitle(b)
+          const result = String(av).localeCompare(String(bv), 'ru')
+          return result !== 0 ? result * dir : left.index - right.index
+        }
+        if (sortKey === 'cost') {
+          av = costOfUsage(a.models, pricing, usdRub).rub
+          bv = costOfUsage(b.models, pricing, usdRub).rub
+        } else if (sortKey === 'input') {
+          av = totalInputTokens(a)
+          bv = totalInputTokens(b)
+        } else if (sortKey === 'output') {
+          av = count(a.output)
+          bv = count(b.output)
+        } else if (sortKey === 'requests') {
+          av = count(a.requests)
+          bv = count(b.requests)
+        } else if (sortKey === 'tools') {
+          av = count(a.toolCalls)
+          bv = count(b.toolCalls)
+        } else {
+          av = count(a.lastActiveAt) || count(a.createdAt)
+          bv = count(b.lastActiveAt) || count(b.createdAt)
+        }
+        if (av === bv) return left.index - right.index
+        return (av < bv ? -1 : 1) * dir
+      })
+      return withIndex.map((item) => item.row)
+    }
+
+    function modelSummary(rows, pricing, usdRub) {
+      const total = aggregateRows(rows, (row) => row)
+      const result = []
+      for (const key of Object.keys(total.models)) {
+        const groups = total.models[key]
+        if (!groups) continue
+        const cost = costOfUsage({ [key]: groups }, pricing, usdRub)
+        const peakCost = costOfUsage(
+          { [key]: { peak: groups.peak, offPeak: emptyTokens() } },
+          pricing,
+          usdRub,
+        )
+        const offPeakCost = costOfUsage(
+          { [key]: { peak: emptyTokens(), offPeak: groups.offPeak } },
+          pricing,
+          usdRub,
+        )
+        const peakTokens = groups.peak || emptyTokens()
+        const offPeakTokens = groups.offPeak || emptyTokens()
+        result.push({
+          key,
+          label: modelLabel(key),
+          input:
+            totalInputTokens(peakTokens) + totalInputTokens(offPeakTokens),
+          output: count(peakTokens.output) + count(offPeakTokens.output),
+          peakCost: peakCost.rub,
+          offPeakCost: offPeakCost.rub,
+          cost: cost.rub,
+          missing: cost.missing,
+        })
+      }
+      result.sort((a, b) => b.cost - a.cost || b.input - a.input)
+      return result
+    }
+
+    function csvCell(value) {
+      const valueString = value === undefined || value === null ? '' : String(value)
+      if (/[",\r\n]/.test(valueString)) {
+        return '"' + valueString.replace(/"/g, '""') + '"'
+      }
+      return valueString
+    }
+
+    function buildCsv(rows, pricing, usdRub) {
+      const headers = [
+        'Сессия',
+        'Модель',
+        'Папка',
+        'Создана',
+        'Последняя активность',
+        'Вход без кэша',
+        'Вход из кэша',
+        'Запись в кэш',
+        'Выход',
+        'Запросы',
+        'Инструменты',
+        'Стоимость (₽, оценка)',
+      ]
+      const lines = [headers.map(csvCell).join(',')]
+      for (const row of rows) {
+        const time = (value) => {
+          const number = count(value)
+          return number > 0 ? new Date(number).toISOString() : ''
+        }
+        const cost = row && !row.error ? costOfUsage(row.models, pricing, usdRub) : null
+        const values = [
+          row ? sessionTitle(row) : '',
+          row && Array.isArray(row.modelNames) ? row.modelNames.join('; ') : '',
+          row && row.folder ? row.folder : '',
+          row ? time(row.createdAt) : '',
+          row ? time(count(row.lastActiveAt) || count(row.createdAt)) : '',
+          row ? count(row.input) : 0,
+          row ? count(row.cacheRead) : 0,
+          row ? count(row.cacheWrite) : 0,
+          row ? count(row.output) : 0,
+          row ? count(row.requests) : 0,
+          row ? count(row.toolCalls) : 0,
+          cost && !cost.missing.length ? cost.rub.toFixed(6) : '',
+        ]
+        lines.push(values.map(csvCell).join(','))
+      }
+      return lines.join('\r\n') + '\r\n'
+    }
+
     function formatEstimate(cost) {
       if (!cost) return '—'
       if (cost.missing && cost.missing.length) {
@@ -769,6 +933,39 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function ModelSummary(props) {
+      const items = props.items || []
+      if (!items.length) return null
+      return h('section', { className: 'dxp-model-section' },
+        h('h2', { className: 'dxp-section-title' }, text('modelsTitle')),
+        h('div', { className: 'dxp-table-scroll' },
+          h('table', { className: 'dxp-table dxp-model-table' },
+            h('thead', null,
+              h('tr', null,
+                h('th', null, text('colModel')),
+                h('th', { className: 'dxp-th-num' }, text('colInput')),
+                h('th', { className: 'dxp-th-num' }, text('colOutput')),
+                h('th', { className: 'dxp-th-num' }, text('peak')),
+                h('th', { className: 'dxp-th-num' }, text('offPeak')),
+                h('th', { className: 'dxp-th-num' }, text('colCost')),
+              ),
+            ),
+            h('tbody', null, items.map((item) => {
+              const cost = { rub: item.cost, missing: item.missing || [] }
+              return h('tr', { key: item.key },
+                h('td', { className: 'dxp-tariff-model' }, item.label),
+                h('td', { className: 'dxp-num' }, formatTokens(item.input)),
+                h('td', { className: 'dxp-num' }, formatTokens(item.output)),
+                h('td', { className: 'dxp-num' }, formatRub(item.peakCost)),
+                h('td', { className: 'dxp-num' }, formatRub(item.offPeakCost)),
+                h('td', { className: 'dxp-num dxp-cost' }, formatEstimate(cost)),
+              )
+            })),
+          ),
+        ),
+      )
+    }
+
     const Row = React.memo(function Row(props) {
       const row = props.row
       const timeZone = props.timeZone
@@ -830,6 +1027,10 @@ window.__ModuleLoader__.load({
       const usdRub = count(rate && rate.usdRub)
       const timeZone = data && typeof data.timezone === 'string' && data.timezone ? data.timezone : undefined
       const generatedAt = data ? count(data.generatedAt) : 0
+      const [query, setQuery] = React.useState('')
+      const [period, setPeriod] = React.useState('all')
+      const [sortKey, setSortKey] = React.useState('date')
+      const [sortDir, setSortDir] = React.useState('desc')
 
       const allTotals = React.useMemo(() => aggregateRows(rows, (row) => row), [rows])
       const todayTotals = React.useMemo(() => aggregateRows(rows, (row) => row.today), [rows])
@@ -838,6 +1039,19 @@ window.__ModuleLoader__.load({
         [rows],
       )
       const missingModels = React.useMemo(() => collectMissingModels(rows, pricing), [rows, pricing])
+      const now = Date.now()
+      const filteredRows = React.useMemo(
+        () => filterRows(rows, { query, period, now, timeZone }),
+        [rows, query, period, timeZone, generatedAt],
+      )
+      const sortedRows = React.useMemo(
+        () => sortRows(filteredRows, sortKey, sortDir, pricing, usdRub),
+        [filteredRows, sortKey, sortDir, pricing, usdRub],
+      )
+      const modelItems = React.useMemo(
+        () => modelSummary(rows, pricing, usdRub),
+        [rows, pricing, usdRub],
+      )
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
 
       const busyRef = React.useRef(false)
@@ -916,20 +1130,90 @@ window.__ModuleLoader__.load({
         )
         : null
 
-      const table = rows.length
+      const onSort = (key) => {
+        if (sortKey === key) {
+          setSortDir((previous) => (previous === 'asc' ? 'desc' : 'asc'))
+        } else {
+          setSortKey(key)
+          setSortDir(key === 'session' ? 'asc' : 'desc')
+        }
+      }
+      const sortMark = (key) => (sortKey === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '')
+      const sortHeader = (key, label, numeric, title) =>
+        h('th', {
+          className: (numeric ? 'dxp-th-num ' : '') + 'dxp-th-sort',
+          title,
+          'aria-sort': sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none',
+          onClick: () => onSort(key),
+        }, label + sortMark(key))
+
+      const downloadCsv = () => {
+        if (
+          typeof document === 'undefined' ||
+          typeof Blob === 'undefined' ||
+          typeof URL === 'undefined' ||
+          typeof URL.createObjectURL !== 'function'
+        ) {
+          return
+        }
+        const csv = buildCsv(rows, pricing, usdRub)
+        const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = 'expenses-' + dayKeyInZone(timeZone) + '.csv'
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        URL.revokeObjectURL(url)
+      }
+
+      const toolbar = data
+        ? h('div', { className: 'dxp-toolbar' },
+          h('input', {
+            className: 'dxp-input',
+            type: 'search',
+            placeholder: text('searchPlaceholder'),
+            'aria-label': text('searchPlaceholder'),
+            value: query,
+            onChange: (event) => setQuery(event.target.value),
+          }),
+          h('label', { className: 'dxp-period' },
+            h('span', null, text('periodLabel')),
+            h('select', {
+              className: 'dxp-select',
+              value: period,
+              onChange: (event) => setPeriod(event.target.value),
+            },
+              h('option', { value: 'all' }, text('allTime')),
+              h('option', { value: 'today' }, text('periodToday')),
+              h('option', { value: '7d' }, text('period7')),
+              h('option', { value: '30d' }, text('period30')),
+            ),
+          ),
+          h('button', {
+            className: 'dxp-btn',
+            type: 'button',
+            onClick: downloadCsv,
+            disabled: !rows.length,
+          }, text('exportCsv')),
+        )
+        : null
+
+      const table = sortedRows.length
         ? h('table', { className: 'dxp-table' },
           h('thead', null,
             h('tr', null,
-              h('th', null, text('colSession')),
-              h('th', null, text('colDate')),
-              h('th', { className: 'dxp-th-num', title: text('colInputTitle') }, text('colInput')),
-              h('th', { className: 'dxp-th-num' }, text('colOutput')),
-              h('th', { className: 'dxp-th-num' }, text('colRequests')),
-              h('th', { className: 'dxp-th-num' }, text('colTools')),
-              h('th', { className: 'dxp-th-num' }, text('colCost')),
+              sortHeader('session', text('colSession'), false),
+              sortHeader('date', text('colDate'), false),
+              sortHeader('input', text('colInput'), true, text('colInputTitle')),
+              sortHeader('output', text('colOutput'), true),
+              sortHeader('requests', text('colRequests'), true),
+              sortHeader('tools', text('colTools'), true),
+              sortHeader('cost', text('colCost'), true),
             ),
           ),
-          h('tbody', null, rows.map((row) => h(Row, {
+          h('tbody', null, sortedRows.map((row) => h(Row, {
             key: row.id,
             row,
             pricing,
@@ -941,6 +1225,10 @@ window.__ModuleLoader__.load({
 
       const empty = data && !rows.length && !busy
         ? h('div', { className: 'dxp-notice' }, text('empty'))
+        : null
+
+      const emptyFiltered = data && rows.length && !sortedRows.length && !busy
+        ? h('div', { className: 'dxp-notice', role: 'status' }, text('emptyFiltered'))
         : null
 
       const loading = !data && stats.state.status !== 'error'
@@ -988,11 +1276,14 @@ window.__ModuleLoader__.load({
             data ? h(SourceInfo, { pricing, rate, timeZone }) : null,
             data ? h(TariffDetails, { pricing, timeZone }) : null,
             cards,
+            data && rows.length ? h(ModelSummary, { items: modelItems }) : null,
             missingNotice,
             partial,
             skippedUsageNotice,
+            toolbar,
             loading,
             empty,
+            emptyFiltered,
             table,
             footer,
           ),
@@ -1058,6 +1349,15 @@ window.__ModuleLoader__.load({
       '.dxp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr));gap:12px;margin-bottom:18px}',
       '.dxp-card{border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:13px 15px 15px}',
       '.dxp-card-title{margin:0 0 10px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-model-section{margin:0 0 18px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:12px 14px 4px}',
+      '.dxp-section-title{margin:0 0 8px;font-size:13px;font-weight:600}',
+      '.dxp-table-scroll{overflow-x:auto}',
+      '.dxp-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 0 12px}',
+      '.dxp-input,.dxp-select{height:30px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:7px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;padding:0 9px}',
+      '.dxp-input{min-width:220px;flex:1 1 260px;max-width:420px}',
+      '.dxp-period{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-th-sort{cursor:pointer;user-select:none}',
+      '.dxp-th-sort:hover{color:var(--dsw-alias-label-primary)}',
       '.dxp-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(88px,1fr));gap:10px 12px}',
       '.dxp-metric{display:flex;flex-direction:column;gap:2px;min-width:0}',
       '.dxp-metric-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -1159,9 +1459,11 @@ window.__ModuleLoader__.load({
       },
       __test: {
         aggregateRows,
+        buildCsv,
         collectMissingModels,
         costOfUsage,
         dayKeyInZone,
+        filterRows,
         findModelPricing,
         formatClock,
         formatDay,
@@ -1169,11 +1471,13 @@ window.__ModuleLoader__.load({
         formatRub,
         formatTokens,
         modelLabel,
+        modelSummary,
         peakRuleText,
         rateSummary,
         sessionMeta,
         text,
         titleWithVersion,
+        sortRows,
       },
     }
   },

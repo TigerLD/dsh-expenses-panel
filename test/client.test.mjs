@@ -315,3 +315,124 @@ test('предупреждение о пропущенных значениях 
   assert.ok(message.includes('usage'))
   assert.ok(message.includes('2'))
 })
+
+test('фильтрация сессий по поиску и периоду', () => {
+  const now = Date.UTC(2026, 11, 23, 12, 0, 0)
+  const rows = [
+    {
+      id: 'a',
+      title: 'Alpha',
+      folder: 'work',
+      modelNames: ['deepseek-flash'],
+      lastActiveAt: Date.UTC(2026, 11, 20, 10, 0, 0),
+      createdAt: Date.UTC(2026, 11, 1, 10, 0, 0),
+    },
+    {
+      id: 'b',
+      title: 'Beta',
+      folder: 'personal',
+      modelNames: ['deepseek-v4-pro'],
+      lastActiveAt: Date.UTC(2026, 11, 1, 10, 0, 0),
+      createdAt: Date.UTC(2026, 11, 1, 10, 0, 0),
+    },
+    {
+      id: 'c',
+      title: 'Today',
+      folder: 'work',
+      modelNames: ['deepseek-flash'],
+      lastActiveAt: Date.UTC(2026, 11, 23, 5, 0, 0),
+      createdAt: Date.UTC(2026, 11, 23, 5, 0, 0),
+    },
+  ]
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: 'personal', period: 'all', now, timeZone: 'UTC' }).map((r) => r.id),
+    ['b'],
+  )
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: 'deepseek-v4', period: 'all', now, timeZone: 'UTC' }).map((r) => r.id),
+    ['b'],
+  )
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: '', period: '7d', now, timeZone: 'UTC' }).map((r) => r.id),
+    ['a', 'c'],
+  )
+  assert.deepEqual(
+    helpers.filterRows(rows, { query: '', period: 'today', now, timeZone: 'UTC' }).map((r) => r.id),
+    ['c'],
+  )
+})
+
+test('сортировка сессий по числовым полям и дате', () => {
+  const rows = [
+    { id: 'a', title: 'A', input: 5, lastActiveAt: 10 },
+    { id: 'b', title: 'B', input: 20, lastActiveAt: 30 },
+    { id: 'c', title: 'C', input: 10, lastActiveAt: 20 },
+  ]
+  assert.deepEqual(
+    helpers.sortRows(rows, 'input', 'asc', PRICING, 100).map((r) => r.id),
+    ['a', 'c', 'b'],
+  )
+  assert.deepEqual(
+    helpers.sortRows(rows, 'date', 'desc', PRICING, 100).map((r) => r.id),
+    ['b', 'c', 'a'],
+  )
+})
+
+test('сводка по моделям считает стоимость пика и непика', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const rows = [
+    {
+      models: {
+        'deepseek-flash': {
+          peak: { ...zero, input: 1000000 },
+          offPeak: { ...zero },
+        },
+      },
+    },
+    {
+      models: {
+        'deepseek-flash': {
+          peak: { ...zero },
+          offPeak: { ...zero, input: 500000 },
+        },
+      },
+    },
+  ]
+  const summary = helpers.modelSummary(rows, PRICING, 100)
+  assert.equal(summary.length, 1)
+  assert.equal(summary[0].label, 'deepseek-flash')
+  assert.equal(summary[0].input, 1500000)
+  assert.equal(summary[0].peakCost, 30)
+  assert.equal(summary[0].offPeakCost, 7.5)
+  assert.equal(summary[0].cost, 37.5)
+})
+
+test('CSV экранирует запятые, кавычки и переносы', () => {
+  const ts = Date.UTC(2026, 11, 20, 10, 0, 0)
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const row = {
+    id: 'x',
+    title: 'A, "B"',
+    folder: 'dir',
+    modelNames: ['deepseek-flash'],
+    createdAt: ts,
+    lastActiveAt: ts,
+    input: 5,
+    cacheRead: 2,
+    cacheWrite: 0,
+    output: 3,
+    requests: 1,
+    toolCalls: 2,
+    models: {
+      'deepseek-flash': {
+        peak: { ...zero, input: 5, output: 3 },
+        offPeak: { ...zero },
+      },
+    },
+  }
+  const csv = helpers.buildCsv([row], PRICING, 100)
+  assert.ok(csv.startsWith('Сессия,'))
+  assert.ok(csv.includes('"A, ""B"""'))
+  assert.ok(csv.includes(',5,2,0,3,1,2,'))
+  assert.ok(csv.endsWith('\r\n'))
+})
