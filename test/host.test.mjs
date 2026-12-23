@@ -32,7 +32,14 @@ function createFetchStub() {
     if (state.fail) throw new Error('сеть недоступна')
     const text = url === PRICING_URL ? SAMPLE_PRICING : url === RATE_URL ? SAMPLE_CBR : null
     if (text == null) throw new Error('неожиданный адрес: ' + url)
-    return { ok: true, async arrayBuffer() { return new TextEncoder().encode(text) } }
+    const bytes = new TextEncoder().encode(text)
+    return {
+      ok: true,
+      headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(bytes.byteLength) : null) },
+      async arrayBuffer() {
+        return bytes
+      },
+    }
   }
 
   return { state, fetchImpl }
@@ -185,6 +192,8 @@ test('тарифы, курс, модели провайдеров и разби�
     assert.equal(payload.ratesRefreshing, false)
     assert.deepEqual(payload.pricing.peakWindowsUtc, [[60, 240], [360, 600]])
     assert.deepEqual(payload.pricing.peakWeekdays, [1, 2, 3, 4, 5])
+    assert.equal(payload.pricing.peakWindowsConfirmed, true)
+    assert.equal(payload.pricing.peakWeekdaysConfirmed, true)
     assert.ok(typeof payload.timezone === 'string' || payload.timezone === null)
     assert.equal(payload.pricing.models['deepseek-flash'].cacheHit.peak, 0.006)
     assert.equal(payload.pricing.models['deepseek-v4-pro'].output.offPeak, 1.98)

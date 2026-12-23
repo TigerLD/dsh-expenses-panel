@@ -177,6 +177,8 @@
     },
     peakWindowsUtc: [[60, 240], [360, 600]],
     peakWeekdays: [1, 2, 3, 4, 5],
+    peakWindowsConfirmed: true,
+    peakWeekdaysConfirmed: true,
     peakHolidaysApplied: true,
   }
 

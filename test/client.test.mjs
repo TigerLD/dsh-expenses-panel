@@ -505,7 +505,12 @@ test('CSV-ячейки с формулами предваряются апост
     assert.equal(helpers.csvCell(value), "'" + value, value)
   }
   assert.equal(helpers.csvCell('\rtext'), '"' + "'" + '\rtext' + '"')
+  assert.equal(helpers.csvCell('\n=SUM(A1)'), '"' + "'" + '\n=SUM(A1)' + '"')
+  assert.equal(helpers.csvCell('\r=SUM(A1)'), '"' + "'" + '\r=SUM(A1)' + '"')
+  assert.equal(helpers.csvCell('\t=SUM(A1)'), "'" + '\t=SUM(A1)')
+  assert.equal(helpers.csvCell('   =SUM(A1)'), "'" + '   =SUM(A1)')
   assert.equal(helpers.csvCell('обычный текст'), 'обычный текст')
+  assert.equal(helpers.csvCell('  обычный текст'), '  обычный текст')
   assert.equal(helpers.csvCell('a"b'), '"a""b"')
 })
 
@@ -603,4 +608,17 @@ test('предупреждение об ошибке источников раз
   )
   assert.ok(mixed.includes('тарифы DeepSeek') && mixed.includes('последние данные'))
   assert.ok(mixed.includes('курс ЦБ') && mixed.includes('встроенные значения'))
+})
+
+test('нераспознанное расписание пиковых часов явно помечается', () => {
+  assert.equal(
+    helpers.scheduleFallbackText({ peakWindowsConfirmed: true, peakWeekdaysConfirmed: true }),
+    '',
+  )
+  const warning = helpers.scheduleFallbackText({
+    peakWindowsConfirmed: false,
+    peakWeekdaysConfirmed: true,
+  })
+  assert.ok(warning.includes('Расписание пиковых часов'))
+  assert.ok(warning.includes('встроенные'))
 })

@@ -55,7 +55,7 @@ async function openPage(browser, state, theme, width, height = 900) {
   await page.goto(`${origin}/docs/stand/index.html?state=${state}&theme=${theme}`, {
     waitUntil: 'load',
   })
-  if (['data', 'pricing-error', 'rate-fallback', 'retry-success'].includes(state)) {
+  if (['data', 'pricing-error', 'rate-fallback', 'retry-success', 'schedule-fallback'].includes(state)) {
     await page.waitForSelector('.dxp-table:not(.dxp-model-table) tbody tr')
   } else if (state === 'loading') {
     await page.waitForFunction(() => document.body.innerText.includes('Считаем сессии'))
@@ -276,6 +276,11 @@ try {
       expected: ['курс ЦБ', 'встроенные значения'],
       forbidden: ['тарифы DeepSeek', 'последние данные'],
     },
+    {
+      state: 'schedule-fallback',
+      expected: ['Расписание пиковых часов', 'встроенные'],
+      forbidden: ['тарифы DeepSeek', 'курс ЦБ', 'Не удалось'],
+    },
   ]) {
     for (const theme of themes) {
       for (const width of [360, 1280]) {
@@ -363,7 +368,6 @@ try {
   }
 
   const interactionPage = await openPage(browser, 'data', 'light', 1280)
-  const beforeOrder = await sessionOrder(interactionPage)
   await interactionPage.locator('.dxp-toolbar button').last().focus()
   const expectedSortLabels = ['Сессия', 'Дата', 'Вход', 'Выход', 'Запросы', 'Инструменты', 'Стоимость']
   const visitedSortLabels = []
@@ -388,38 +392,36 @@ try {
       active.outlineStyle !== 'none' && active.outlineWidth !== '0px',
       `Доступность: клавиатурный фокус сортировки «${activeSortText}» не виден: ${JSON.stringify(active)}`,
     )
-    if (activeSortText.includes('Стоимость')) {
-      check(
-        active.ariaSort === 'none',
-        `Сортировка: до активации ожидался aria-sort=none, получено ${active.ariaSort}`,
-      )
-      await interactionPage.keyboard.press('Enter')
-      const ariaAfterEnter = await interactionPage.evaluate(() =>
-        document.activeElement?.closest('th')?.getAttribute('aria-sort'),
-      )
-      const afterEnterOrder = await sessionOrder(interactionPage)
-      check(
-        ariaAfterEnter === 'descending',
-        `Сортировка: Enter должен включать descending, получено ${ariaAfterEnter}`,
-      )
-      check(
-        JSON.stringify(afterEnterOrder) !== JSON.stringify(beforeOrder),
-        'Сортировка: Enter не изменил порядок строк',
-      )
-      await interactionPage.keyboard.press('Space')
-      const ariaAfterSpace = await interactionPage.evaluate(() =>
-        document.activeElement?.closest('th')?.getAttribute('aria-sort'),
-      )
-      const afterSpaceOrder = await sessionOrder(interactionPage)
-      check(
-        ariaAfterSpace === 'ascending',
-        `Сортировка: Space должен переключать на ascending, получено ${ariaAfterSpace}`,
-      )
-      check(
-        JSON.stringify(afterSpaceOrder) !== JSON.stringify(afterEnterOrder),
-        'Сортировка: Space не изменил порядок строк',
-      )
-    }
+    const label = active.text.replace(/[▲▼]/g, '').trim()
+    const beforeOrder = await sessionOrder(interactionPage)
+    const enterDirection = label === 'Сессия' ? 'ascending' : 'descending'
+    const spaceDirection = enterDirection === 'ascending' ? 'descending' : 'ascending'
+    await interactionPage.keyboard.press('Enter')
+    const ariaAfterEnter = await interactionPage.evaluate(() =>
+      document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+    )
+    const afterEnterOrder = await sessionOrder(interactionPage)
+    check(
+      ariaAfterEnter === enterDirection,
+      `Сортировка «${label}»: Enter должен включать ${enterDirection}, получено ${ariaAfterEnter}`,
+    )
+    check(
+      JSON.stringify(afterEnterOrder) !== JSON.stringify(beforeOrder),
+      `Сортировка «${label}»: Enter не изменил порядок строк`,
+    )
+    await interactionPage.keyboard.press('Space')
+    const ariaAfterSpace = await interactionPage.evaluate(() =>
+      document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+    )
+    const afterSpaceOrder = await sessionOrder(interactionPage)
+    check(
+      ariaAfterSpace === spaceDirection,
+      `Сортировка «${label}»: Space должен переключать на ${spaceDirection}, получено ${ariaAfterSpace}`,
+    )
+    check(
+      JSON.stringify(afterSpaceOrder) !== JSON.stringify(afterEnterOrder),
+      `Сортировка «${label}»: Space не изменил порядок строк`,
+    )
   }
   check(
     expectedSortLabels.every((label) => visitedSortLabels.includes(label)),
@@ -438,6 +440,16 @@ try {
   check(
     mouseAriaSort === 'descending' && JSON.stringify(mouseAfter) !== JSON.stringify(mouseBefore),
     `Сортировка: мышиный клик не изменил порядок строк или aria-sort (${mouseAriaSort})`,
+  )
+  await mouseSortButton.click()
+  const mouseAfterSecond = await sessionOrder(mousePage)
+  const mouseAriaSortSecond = await mouseSortButton
+    .locator('xpath=ancestor::th')
+    .getAttribute('aria-sort')
+  check(
+    mouseAriaSortSecond === 'ascending' &&
+      JSON.stringify(mouseAfterSecond) !== JSON.stringify(mouseAfter),
+    `Сортировка: повторный мышиный клик не переключил направление или порядок (${mouseAriaSortSecond})`,
   )
   await mousePage.close()
 } finally {

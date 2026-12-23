@@ -34,13 +34,20 @@ function createFetchStub(overrides = {}) {
     if (state.fail) throw new Error('сеть недоступна')
     const text = url === PRICING_URL ? state.pricing : url === RATE_URL ? state.cbr : null
     if (text == null) throw new Error('неожиданный адрес: ' + url)
-    return { ok: true, async arrayBuffer() { return new TextEncoder().encode(text) } }
+    const bytes = new TextEncoder().encode(text)
+    return {
+      ok: true,
+      headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(bytes.byteLength) : null) },
+      async arrayBuffer() {
+        return bytes
+      },
+    }
   }
 
   return { state, fetchImpl }
 }
 
-function createHarness({ records, readSession }) {
+function createHarness({ records, readSession, listSessions }) {
   const routes = []
   const readCalls = []
   const titleCalls = []
@@ -58,7 +65,7 @@ function createHarness({ records, readSession }) {
     },
     sessionQuery: {
       async listSessions() {
-        return records
+        return listSessions ? listSessions() : records
       },
       async readTitleSnapshots(ids) {
         titleCalls.push(...ids)
@@ -554,7 +561,14 @@ test('первый запрос не ждёт внешнюю сеть', async ()
   globalThis.fetch = async (url) => {
     await gate
     const text = url === PRICING_URL ? SAMPLE_PRICING : SAMPLE_CBR
-    return { ok: true, async arrayBuffer() { return new TextEncoder().encode(text) } }
+    const bytes = new TextEncoder().encode(text)
+    return {
+      ok: true,
+      headers: { get: (name) => (name.toLowerCase() === 'content-length' ? String(bytes.byteLength) : null) },
+      async arrayBuffer() {
+        return bytes
+      },
+    }
   }
   const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
   const plugin = createHarness({
@@ -592,7 +606,9 @@ test('нечитаемая сессия не искажает итоги', async
       { header: { id: 'bad', createdAt: ts, cwd: '/work/lib' }, live: false },
     ],
     readSession: (id) => {
-      if (id === 'bad') throw new Error('журнал повреждён')
+      if (id === 'bad') {
+        throw new Error('не удалось открыть C:\\Users\\Ivan\\secret-project\\session.json')
+      }
       return {
         session: { id: 'ok', createdAt: ts },
         events: [
@@ -623,10 +639,69 @@ test('нечитаемая сессия не искажает итоги', async
     const bad = payload.sessions.find((item) => item.id === 'bad')
     assert.equal(ok.input, 20)
     assert.equal(ok.requests, 2)
-    assert.equal(bad.error, 'журнал повреждён')
+    assert.equal(bad.error, 'не удалось прочитать журнал сессии')
     assert.equal(bad.input, 0)
     assert.equal(bad.requests, 0)
+    assert.equal(JSON.stringify(payload).includes('secret-project'), false)
     assert.equal(payload.skippedUsage, 0)
+  })
+})
+
+test('некорректный ответ readSession помечает строку ошибкой чтения', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const responses = {
+    null: null,
+    missing: { session: { id: 'missing', createdAt: ts } },
+    badEvents: { session: { id: 'badEvents', createdAt: ts }, events: null },
+  }
+  const plugin = createHarness({
+    records: Object.keys(responses).map((id) => ({
+      header: { id, createdAt: ts, cwd: '/work/app' },
+      live: false,
+    })),
+    readSession: (id) => responses[id],
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    for (const id of Object.keys(responses)) {
+      const row = payload.sessions.find((item) => item.id === id)
+      assert.equal(row.error, 'не удалось прочитать журнал сессии')
+      assert.equal(row.input, 0)
+      assert.equal(row.requests, 0)
+    }
+  })
+})
+
+test('не-массив listSessions приводит к явной ошибке вместо пустого отчёта', async () => {
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    listSessions: () => null,
+    readSession: () => ({ session: {}, events: [] }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { response, payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(response.status, 500)
+    assert.equal(payload.error, 'внутренняя ошибка сервера')
+  })
+})
+
+test('путь из ошибки listSessions не попадает в HTTP 500', async () => {
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    listSessions: () => {
+      throw new Error('не удалось открыть C:\\Users\\Ivan\\secret-project\\sessions.json')
+    },
+    readSession: () => ({ session: {}, events: [] }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { response, payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(response.status, 500)
+    assert.equal(payload.error, 'внутренняя ошибка сервера')
+    assert.equal(JSON.stringify(payload).includes('secret-project'), false)
   })
 })
 

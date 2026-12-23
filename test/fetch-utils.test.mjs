@@ -29,11 +29,37 @@ test('readLimitedBody ограничивает размер тела и отме
 
 test('readLimitedBody ограничивает тело без потока (arrayBuffer)', async () => {
   const response = {
+    headers: { get: () => '1' },
     async arrayBuffer() {
       return new Uint8Array(2 * 1024 * 1024 + 1).buffer
     },
   }
   await assert.rejects(readLimitedBody(response), /ответ слишком большой/)
+})
+
+test('readLimitedBody без потокового тела требует content-length', async () => {
+  let read = false
+  const response = {
+    async arrayBuffer() {
+      read = true
+      return new Uint8Array(10).buffer
+    },
+  }
+  await assert.rejects(readLimitedBody(response), /без потокового тела/)
+  assert.equal(read, false)
+})
+
+test('readLimitedBody отклоняет слишком большой объявленный content-length до чтения', async () => {
+  let read = false
+  const response = {
+    headers: { get: () => String(2 * 1024 * 1024 + 1) },
+    async arrayBuffer() {
+      read = true
+      return new Uint8Array(1).buffer
+    },
+  }
+  await assert.rejects(readLimitedBody(response), /ответ слишком большой/)
+  assert.equal(read, false)
 })
 
 test('fetchBytes сообщает о не-2xx ответе', async () => {

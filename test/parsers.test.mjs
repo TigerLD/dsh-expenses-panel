@@ -44,6 +44,8 @@ test('парсер реальной страницы цен (снимок test/f
   assert.equal(parsed.models['deepseek-v4-pro'].output.peak, 3.96)
   assert.deepEqual(parsed.peakWindowsUtc, [[60, 240], [360, 600]])
   assert.deepEqual(parsed.peakWeekdays, [1, 2, 3, 4, 5])
+  assert.equal(parsed.peakWindowsConfirmed, true)
+  assert.equal(parsed.peakWeekdaysConfirmed, true)
 })
 
 test('парсер поддерживает третью модель', () => {
@@ -79,11 +81,23 @@ test('без строк PEAK парсер сообщает понятную ош
   assert.throws(() => parsePricingMarkdown(withoutPeak), /не хватает цены .*peak/)
 })
 
-test('без сноски о пиковых часах используются значения по умолчанию', () => {
+test('без сноски о пиковых часах используются резервные значения с явным флагом', () => {
   const withoutFootnote = fixture.replace(/^\(2\) Off-peak rates.*$/m, '')
   const parsed = parsePricingMarkdown(withoutFootnote)
   assert.deepEqual(parsed.peakWindowsUtc, [[60, 240], [360, 600]])
   assert.deepEqual(parsed.peakWeekdays, [1, 2, 3, 4, 5])
+  assert.equal(parsed.peakWindowsConfirmed, false)
+  assert.equal(parsed.peakWeekdaysConfirmed, false)
+})
+
+test('изменённое расписание не выдаётся за подтверждённое', () => {
+  const changed = fixture.replace(
+    /Peak hours are .*$/m,
+    'Peak hours are described in the billing help center.',
+  )
+  const parsed = parsePricingMarkdown(changed)
+  assert.deepEqual(parsed.peakWindowsUtc, [[60, 240], [360, 600]])
+  assert.equal(parsed.peakWindowsConfirmed, false)
 })
 
 test('курс ЦБ с Nominal ≠ 1 и запятой в Value', () => {

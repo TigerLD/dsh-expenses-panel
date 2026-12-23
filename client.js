@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       colInputTitle: 'Входные токены: без кэша, из кэша и запись в кэш',
       costNote: 'Оценка: токены × тариф DeepSeek × курс ЦБ; вход с кэшем и без кэша считается по разным ценам.',
       methodTitle: 'Как считается',
+      scheduleFallbackNotice: 'Расписание пиковых часов не распознано или распознано не полностью — используются встроенные значения для нераспознанных частей.',
       holidaysExpireSoonNote: 'Список праздников КНР заканчивается — обновите его для следующих лет.',
       rateLine: 'Курс ЦБ: {rate} ₽/$',
       rateLineDated: 'Курс ЦБ: {rate} ₽/$ на {date}',
@@ -641,7 +642,10 @@ window.__ModuleLoader__.load({
 
     function csvCell(value) {
       const valueString = value === undefined || value === null ? '' : String(value)
-      const safe = /^[=+\-@\t\r]/.test(valueString) ? "'" + valueString : valueString
+      const unsafePrefix =
+        /^[=+\-@\t\r\n]/.test(valueString) ||
+        /^[\s\u0000-\u001f]+[=+\-@]/.test(valueString)
+      const safe = unsafePrefix ? "'" + valueString : valueString
       if (/[;"\r\n]/.test(safe)) {
         return '"' + safe.replace(/"/g, '""') + '"'
       }
@@ -859,6 +863,14 @@ window.__ModuleLoader__.load({
         )
       }
       return messages.join(' ')
+    }
+
+    function scheduleFallbackText(pricing) {
+      if (!pricing) return ''
+      if (pricing.peakWindowsConfirmed === false || pricing.peakWeekdaysConfirmed === false) {
+        return text('scheduleFallbackNotice')
+      }
+      return ''
     }
 
     function SourceInfo(props) {
@@ -1191,7 +1203,9 @@ window.__ModuleLoader__.load({
         )
         : null
 
-      const sourceWarningText = data ? sourceFailureText(pricing, rate) : ''
+      const sourceWarningText = data
+        ? [sourceFailureText(pricing, rate), scheduleFallbackText(pricing)].filter(Boolean).join(' ')
+        : ''
       const sourceWarning = sourceWarningText
         ? h('div', { className: 'dxp-notice-inline dxp-source-warning', role: 'status' }, sourceWarningText)
         : null
@@ -1638,6 +1652,7 @@ window.__ModuleLoader__.load({
         periodSummaryLabel,
         rateSummary,
         rowHasHistorical,
+        scheduleFallbackText,
         sessionMeta,
         sourceFailureText,
         text,

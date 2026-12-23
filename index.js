@@ -78,6 +78,8 @@ import {
 } from './session-utils.js'
 
 const ROUTE_PATH = '/expenses-panel/data'
+const SESSION_READ_ERROR_MESSAGE = 'не удалось прочитать журнал сессии'
+const INTERNAL_ERROR_MESSAGE = 'внутренняя ошибка сервера'
 
 /** Только чтение журналов; транспорт — веб-сервер Harness. */
 export const inject = ['sessionQuery', 'webServer']
@@ -225,6 +227,8 @@ export function apply(ctx) {
       models,
       peakWindowsUtc: pricingState.data.peakWindowsUtc,
       peakWeekdays: pricingState.data.peakWeekdays,
+      peakWindowsConfirmed: pricingState.data.peakWindowsConfirmed,
+      peakWeekdaysConfirmed: pricingState.data.peakWeekdaysConfirmed,
       peakHolidaysApplied: CN_HOLIDAYS.size > 0,
     }
   }
@@ -262,12 +266,16 @@ export function apply(ctx) {
 
   async function collect(force) {
     const raw = await ctx.sessionQuery.listSessions()
+    if (!Array.isArray(raw)) {
+      throw new Error('некорректный ответ хранилища списка сессий')
+    }
     const records = []
-    if (Array.isArray(raw)) {
-      for (const record of raw) {
-        const header = record && record.header
-        if (header && typeof header.id === 'string' && header.id) records.push(record)
+    for (const record of raw) {
+      const header = record && record.header
+      if (!header || typeof header.id !== 'string' || !header.id) {
+        throw new Error('некорректная запись в списке сессий')
       }
+      records.push(record)
     }
 
     const now = Date.now()
@@ -339,15 +347,21 @@ export function apply(ctx) {
 
       try {
         const snapshot = await ctx.sessionQuery.readSession(id)
-        const session = snapshot && snapshot.session ? snapshot.session : header
-        const row = foldSession(session, snapshot ? snapshot.events : null, context)
+        if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
+          ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
+          return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), {
+            title: titles.get(id) || null,
+          })
+        }
+        const session = snapshot.session && typeof snapshot.session === 'object' ? snapshot.session : header
+        const row = foldSession(session, snapshot.events, context)
         const title = titles.get(id) || null
         cache.set(id, { row, live, title, titleAt: now, checkedAt: now })
         return Object.assign({}, row, { title })
       } catch (error) {
         const message = errorText(error)
         ctx.logger?.warn?.('expenses-panel: не удалось прочитать сессию %s: %s', id, message)
-        return Object.assign(blankRow(header, message), { title })
+        return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), { title })
       }
     })
 
@@ -482,7 +496,8 @@ export function apply(ctx) {
         })
         res.end(body)
       } catch (error) {
-        const body = JSON.stringify({ error: errorText(error) })
+        ctx.logger?.warn?.('expenses-panel: не удалось собрать отчёт: %s', errorText(error))
+        const body = JSON.stringify({ error: INTERNAL_ERROR_MESSAGE })
         res.writeHead(500, {
           'content-type': 'application/json; charset=utf-8',
           'content-length': Buffer.byteLength(body),

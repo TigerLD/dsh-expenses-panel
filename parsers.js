@@ -104,6 +104,7 @@ export function parsePricingMarkdown(text) {
 
   const flat = String(text || '').replace(/\s+/g, ' ')
   let peakWindowsUtc = DEFAULT_PEAK_WINDOWS
+  let peakWindowsConfirmed = false
   const windowText = /Peak hours are\s+(.+?)\s+UTC/i.exec(flat)
   if (windowText) {
     const found = []
@@ -114,14 +115,16 @@ export function parsePricingMarkdown(text) {
       const end = Number(match[3]) * 60 + Number(match[4])
       if (Number.isFinite(start) && Number.isFinite(end) && end > start) found.push([start, end])
     }
-    if (found.length) peakWindowsUtc = found
+    if (found.length) {
+      peakWindowsUtc = found
+      peakWindowsConfirmed = true
+    }
   }
 
-  const peakWeekdays = /Monday\s+(?:through|to)\s+Friday/i.test(flat)
-    ? [1, 2, 3, 4, 5]
-    : DEFAULT_PEAK_WEEKDAYS
+  const peakWeekdaysConfirmed = /Monday\s+(?:through|to)\s+Friday/i.test(flat)
+  const peakWeekdays = peakWeekdaysConfirmed ? [1, 2, 3, 4, 5] : DEFAULT_PEAK_WEEKDAYS
 
-  return { models, peakWindowsUtc, peakWeekdays }
+  return { models, peakWindowsUtc, peakWeekdays, peakWindowsConfirmed, peakWeekdaysConfirmed }
 }
 
 /** Разбирает XML ЦБ РФ (windows-1251); нужны только ASCII-поля USD. */

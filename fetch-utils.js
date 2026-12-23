@@ -5,8 +5,31 @@
 
 import { MAX_FETCH_BYTES, FETCH_TIMEOUT_MS, PRICING_URL, RATE_URL } from './constants.js'
 
+function declaredContentLength(response) {
+  const headers = response && response.headers
+  if (!headers) return null
+  const raw =
+    typeof headers.get === 'function'
+      ? headers.get('content-length')
+      : headers['content-length'] ?? headers['Content-Length']
+  if (raw === undefined || raw === null || raw === '') return null
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : null
+}
+
 async function readLimitedBody(response) {
   if (!response.body || typeof response.body.getReader !== 'function') {
+    // Без потокового тела размер можно проверить до чтения только по
+    // объявленному content-length; иначе отказываемся от неограниченного
+    // arrayBuffer(), чтобы не выделять память под произвольный ответ.
+    const declared = declaredContentLength(response)
+    if (declared === null) {
+      throw new Error('ответ без потокового тела и без content-length')
+    }
+    if (declared > MAX_FETCH_BYTES) throw new Error('ответ слишком большой')
+    if (typeof response.arrayBuffer !== 'function') {
+      throw new Error('ответ не поддерживает чтение тела')
+    }
     const buffer = Buffer.from(await response.arrayBuffer())
     if (buffer.length > MAX_FETCH_BYTES) throw new Error('ответ слишком большой')
     return buffer
