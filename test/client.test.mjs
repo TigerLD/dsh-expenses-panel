@@ -498,3 +498,12 @@ test('сообщение о троттлинге содержит секунды
   const message = helpers.text('throttledNotice', { seconds: 5 })
   assert.ok(message.includes('повторное обновление возможно через 5 с'))
 })
+
+test('CSV-ячейки с формулами предваряются апострофом', () => {
+  for (const value of ['=SUM(A1)', '+1+1', '-1', '@cmd', '\ttext']) {
+    assert.equal(helpers.csvCell(value), "'" + value, value)
+  }
+  assert.equal(helpers.csvCell('\rtext'), '"' + "'" + '\rtext' + '"')
+  assert.equal(helpers.csvCell('обычный текст'), 'обычный текст')
+  assert.equal(helpers.csvCell('a"b'), '"a""b"')
+})

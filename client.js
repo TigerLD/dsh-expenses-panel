@@ -622,10 +622,11 @@ window.__ModuleLoader__.load({
 
     function csvCell(value) {
       const valueString = value === undefined || value === null ? '' : String(value)
-      if (/[",\r\n]/.test(valueString)) {
-        return '"' + valueString.replace(/"/g, '""') + '"'
+      const safe = /^[=+\-@\t\r]/.test(valueString) ? "'" + valueString : valueString
+      if (/[",\r\n]/.test(safe)) {
+        return '"' + safe.replace(/"/g, '""') + '"'
       }
-      return valueString
+      return safe
     }
 
     function buildCsv(rows, pricing, usdRub) {
@@ -1501,6 +1502,7 @@ window.__ModuleLoader__.load({
         collectMissingModels,
         collectHistoricalKeys,
         costOfUsage,
+        csvCell,
         dayKeyInZone,
         filterRows,
         findModelPricing,
