@@ -67,7 +67,7 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 Вместо `desktop` укажите имя своего профиля. Для фиксированной версии добавьте тег:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.0.6"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.0"
 ```
 
 Если HTTPS-доступ недоступен, можно использовать SSH-форму:
