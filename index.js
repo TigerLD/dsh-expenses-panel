@@ -38,11 +38,13 @@ import {
   PRICING_URL,
   RATE_URL,
   READ_CONCURRENCY,
+  SESSION_READ_TIMEOUT_MS,
   PRICING_TTL_MS,
   RATE_TTL_MS,
   ERROR_COOLDOWN_MS,
   TITLE_TTL_MS,
   TITLE_MISSING_TTL_MS,
+  TITLE_ERROR_TTL_MS,
   FORCED_REFRESH_MIN_INTERVAL_MS,
   FORCED_RATES_MIN_INTERVAL_MS,
   RECENT_SESSION_WINDOW_MS,
@@ -80,6 +82,14 @@ import {
 const ROUTE_PATH = '/expenses-panel/data'
 const SESSION_READ_ERROR_MESSAGE = 'не удалось прочитать журнал сессии'
 const INTERNAL_ERROR_MESSAGE = 'внутренняя ошибка сервера'
+
+function withTimeout(promise, ms, label) {
+  let timer = null
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error((label || 'операция') + ': превышено время ожидания')), ms)
+  })
+  return Promise.race([Promise.resolve(promise), timeout]).finally(() => clearTimeout(timer))
+}
 
 /** Только чтение журналов; транспорт — веб-сервер Harness. */
 export const inject = ['sessionQuery', 'webServer']
@@ -246,26 +256,39 @@ export function apply(ctx) {
 
   async function readTitles(sessionIds) {
     const titles = new Map()
-    if (!sessionIds.length) return titles
-    if (typeof ctx.sessionQuery.readTitleSnapshots !== 'function') return titles
+    if (!sessionIds.length) return { titles, failed: false }
+    if (typeof ctx.sessionQuery.readTitleSnapshots !== 'function') return { titles, failed: true }
+    let failed = false
     try {
-      const results = await ctx.sessionQuery.readTitleSnapshots(sessionIds)
-      if (!Array.isArray(results)) return titles
+      const results = await withTimeout(
+        ctx.sessionQuery.readTitleSnapshots(sessionIds),
+        SESSION_READ_TIMEOUT_MS,
+        'readTitleSnapshots',
+      )
+      if (!Array.isArray(results)) return { titles, failed: true }
       for (const item of results) {
-        if (!item || item.status !== 'fulfilled') continue
+        if (!item || item.status !== 'fulfilled') {
+          failed = true
+          continue
+        }
         const observation = item.value
         if (observation && observation.title && typeof observation.title.title === 'string') {
           titles.set(item.sessionId, observation.title.title)
         }
       }
     } catch (error) {
+      failed = true
       ctx.logger?.warn?.('expenses-panel: не удалось прочитать заголовки сессий: %s', errorText(error))
     }
-    return titles
+    return { titles, failed }
   }
 
   async function collect(force) {
-    const raw = await ctx.sessionQuery.listSessions()
+    const raw = await withTimeout(
+      ctx.sessionQuery.listSessions(),
+      SESSION_READ_TIMEOUT_MS,
+      'listSessions',
+    )
     if (!Array.isArray(raw)) {
       throw new Error('некорректный ответ хранилища списка сессий')
     }
@@ -300,17 +323,27 @@ export function apply(ctx) {
     for (const record of records) {
       const id = record.header.id
       const cached = cache.get(id)
-      const live = record.live === true
+      const errorFresh =
+        cached && cached.titleErrorAt && now - cached.titleErrorAt < TITLE_ERROR_TTL_MS
+      if (!force && errorFresh) continue
       const titleTtl = cached && cached.title ? TITLE_TTL_MS : TITLE_MISSING_TTL_MS
-      if (force || live || !cached || now - (cached.titleAt || 0) >= titleTtl) titleIds.push(id)
+      if (force || !cached || now - (cached.titleAt || 0) >= titleTtl) titleIds.push(id)
     }
-    const fetchedTitles = await readTitles(titleIds)
+    const { titles: fetchedTitles, failed: titleFetchFailed } = await readTitles(titleIds)
     for (const record of records) {
       const id = record.header.id
       const cached = cache.get(id)
-      if (!cached || !fetchedTitles.has(id)) continue
-      cached.title = fetchedTitles.get(id)
-      cached.titleAt = now
+      if (!cached) continue
+      if (fetchedTitles.has(id)) {
+        cached.title = fetchedTitles.get(id)
+        cached.titleAt = now
+        cached.titleErrorAt = 0
+      } else if (titleFetchFailed) {
+        cached.titleErrorAt = now
+      } else {
+        cached.titleAt = now
+        cached.titleErrorAt = 0
+      }
     }
     const titles = new Map()
     for (const record of records) {
@@ -346,7 +379,11 @@ export function apply(ctx) {
       }
 
       try {
-        const snapshot = await ctx.sessionQuery.readSession(id)
+        const snapshot = await withTimeout(
+          ctx.sessionQuery.readSession(id),
+          SESSION_READ_TIMEOUT_MS,
+          'readSession',
+        )
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
           return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), {
@@ -356,7 +393,14 @@ export function apply(ctx) {
         const session = snapshot.session && typeof snapshot.session === 'object' ? snapshot.session : header
         const row = foldSession(session, snapshot.events, context)
         const title = titles.get(id) || null
-        cache.set(id, { row, live, title, titleAt: now, checkedAt: now })
+        cache.set(id, {
+          row,
+          live,
+          title,
+          titleAt: now,
+          titleErrorAt: titleFetchFailed ? now : 0,
+          checkedAt: now,
+        })
         return Object.assign({}, row, { title })
       } catch (error) {
         const message = errorText(error)
@@ -391,7 +435,13 @@ export function apply(ctx) {
         return Promise.resolve(lastResult)
       }
       lastForcedAt = Date.now()
-      const run = collect(true)
+      // Не запускаем принудительную сборку параллельно с обычной: она
+      // дождётся текущего collect, иначе более ранний результат мог бы
+      // перезаписать более свежий lastResult и записи кеша.
+      const previous = shared || Promise.resolve()
+      const run = previous
+        .catch(() => {})
+        .then(() => collect(true))
         .then((payload) => {
           lastResult = payload
           return payload

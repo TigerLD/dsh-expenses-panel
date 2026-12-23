@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
 import { checkHolidaysFreshness, holidaysExpireSoon, shouldRouteV4ProToFlash } from '../session-utils.js'
+import { SESSION_READ_TIMEOUT_MS } from '../constants.js'
 
 const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
 const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
@@ -47,7 +48,7 @@ function createFetchStub(overrides = {}) {
   return { state, fetchImpl }
 }
 
-function createHarness({ records, readSession, listSessions }) {
+function createHarness({ records, readSession, listSessions, readTitleSnapshots }) {
   const routes = []
   const readCalls = []
   const titleCalls = []
@@ -69,6 +70,7 @@ function createHarness({ records, readSession, listSessions }) {
       },
       async readTitleSnapshots(ids) {
         titleCalls.push(...ids)
+        if (readTitleSnapshots) return readTitleSnapshots(ids)
         return ids.map((id) => ({
           sessionId: id,
           status: 'fulfilled',
@@ -864,5 +866,144 @@ test('миллисекундные границы периодов тарифи�
       const row = payload.sessions.find((item) => item.id === id)
       assert.deepEqual(Object.keys(row.models), [expected], id)
     }
+  })
+})
+
+test('служебные имена моделей сохраняются как собственные группы', async () => {
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const specialModels = ['__proto__', 'constructor', 'toString', 'hasOwnProperty']
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [{ header: { id: 'special', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'special', createdAt: ts },
+      events: specialModels.map((model) => ({
+        type: 'assistant/message',
+        time: ts,
+        data: {
+          message: { source: { kind: 'model', provider: 'deepseek-account', model } },
+          usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+        },
+      })),
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'special')
+    assert.equal(row.error, null)
+    assert.equal(row.input, specialModels.length)
+    assert.equal(row.requests, specialModels.length)
+    const expectedModels = specialModels.map((model) => model.toLowerCase()).sort()
+    assert.deepEqual(Object.keys(row.models).sort(), expectedModels)
+    for (const model of expectedModels) {
+      assert.equal(row.models[model].offPeak.input + row.models[model].peak.input, 1)
+    }
+  })
+})
+
+test('принудительная сборка ждёт обычную и не откатывает свежий lastResult', async () => {
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const makeEvent = () => ({
+    type: 'assistant/message',
+    time: ts,
+    data: {
+      message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+      usage: { inputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+    },
+  })
+  let calls = 0
+  let releaseFirst
+  const plugin = createHarness({
+    records: [{ header: { id: 'race', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      calls += 1
+      if (calls === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve({ session: { id: 'race', createdAt: ts }, events: [makeEvent()] })
+        })
+      }
+      return { session: { id: 'race', createdAt: ts }, events: [makeEvent(), makeEvent()] }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const normal = plugin.get('/expenses-panel/data?rates=1')
+    while (calls < 1) await new Promise((resolve) => setImmediate(resolve))
+    const forced = plugin.get('/expenses-panel/data?refresh=1')
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(calls, 1, 'принудительная сборка не должна стартовать параллельно')
+    releaseFirst()
+    const normalResult = await normal
+    const forcedResult = await forced
+    assert.equal(normalResult.payload.sessions[0].requests, 1)
+    assert.equal(forcedResult.payload.sessions[0].requests, 2)
+    assert.equal(calls, 2)
+
+    const throttled = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(throttled.payload.throttled, true)
+    assert.equal(throttled.payload.sessions[0].requests, 2)
+  })
+})
+
+test('сбой заголовков не повторяется каждым запросом и live-сессия не обновляет его вечно', async () => {
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let titleAttempts = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'live-title', createdAt: ts, cwd: '/work/app' }, live: true }],
+    readSession: () => ({ session: { id: 'live-title', createdAt: ts }, events: [] }),
+    readTitleSnapshots: async () => {
+      titleAttempts += 1
+      throw new Error('сервис заголовков недоступен')
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(titleAttempts, 1)
+    await plugin.get('/expenses-panel/data')
+    assert.equal(titleAttempts, 1, 'ошибка заголовков должна кэшироваться по TTL')
+  })
+})
+
+test('зависший readSession завершается таймаутом, а следующий запрос работает', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'slow', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      if (reads === 1) return new Promise(() => {})
+      return {
+        session: { id: 'slow', createdAt: ts },
+        events: [
+          {
+            type: 'assistant/message',
+            time: ts,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = plugin.get('/expenses-panel/data?rates=1')
+    while (!plugin.readCalls.includes('slow')) await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+    const firstResult = await first
+    const row = firstResult.payload.sessions.find((item) => item.id === 'slow')
+    assert.equal(row.error, 'не удалось прочитать журнал сессии')
+    assert.equal(row.input, 0)
+
+    const second = await plugin.get('/expenses-panel/data')
+    assert.equal(second.payload.sessions.find((item) => item.id === 'slow').input, 7)
   })
 })

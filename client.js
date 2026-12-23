@@ -60,6 +60,9 @@ window.__ModuleLoader__.load({
       emptyFiltered: 'Нет сессий по заданным условиям.',
       searchPlaceholder: 'Поиск по сессии, папке или модели',
       periodLabel: 'Период',
+      sortLabel: 'Сортировка',
+      sortAscending: 'По возрастанию',
+      sortDescending: 'По убыванию',
       periodToday: 'Сегодня',
       period7: '7 дней',
       period30: '30 дней',
@@ -81,6 +84,7 @@ window.__ModuleLoader__.load({
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
       skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
+      missingRate: 'Стоимость неполная: нет курса ЦБ (отмечено *).',
       unreadableHint: 'Журнал сессии не удалось прочитать. Подробности — в логе Harness.',
       timezoneNote: 'Даты и время в панели — по часовому поясу сервера.',
       inputBreakdown: 'Без кэша: {miss}; из кэша: {hit}; запись в кэш: {write}',
@@ -249,7 +253,9 @@ window.__ModuleLoader__.load({
     }
 
     function formatDay(time, timeZone) {
-      const date = new Date(count(time))
+      const value = count(time)
+      if (!(value > 0)) return '—'
+      const date = new Date(value)
       if (Number.isNaN(date.getTime())) return '—'
       try {
         const formatter = dayFormatterFor(timeZone)
@@ -286,7 +292,9 @@ window.__ModuleLoader__.load({
     }
 
     function formatClock(time, timeZone) {
-      const date = new Date(count(time))
+      const value = count(time)
+      if (!(value > 0)) return ''
+      const date = new Date(value)
       if (Number.isNaN(date.getTime())) return ''
       try {
         const formatter = clockFormatterFor(timeZone)
@@ -375,7 +383,7 @@ window.__ModuleLoader__.load({
         output: 0,
         requests: 0,
         toolCalls: 0,
-        models: {},
+        models: Object.create(null),
       }
     }
 
@@ -426,22 +434,23 @@ window.__ModuleLoader__.load({
       if (!models) return null
       const raw = String(modelName || '').trim().toLowerCase()
       if (!raw) return null
-      if (raw.indexOf('@') >= 0) return models[raw] || null
+      const hasOwn = (key) => Object.prototype.hasOwnProperty.call(models, key)
+      if (raw.indexOf('@') >= 0) return hasOwn(raw) ? models[raw] : null
       // Провайдеры, не являющиеся прямыми DeepSeek, получают ключ с разделителем
       // `::`; их модели официальными тарифами не оцениваются.
       if (raw.indexOf('::') >= 0) return null
-      if (models[raw]) return models[raw]
+      if (hasOwn(raw)) return models[raw]
       const short = raw.indexOf('/') >= 0 ? raw.slice(raw.lastIndexOf('/') + 1) : raw
-      if (models[short]) return models[short]
+      if (hasOwn(short)) return models[short]
       const keys = Object.keys(models).filter((item) => item.indexOf('@') < 0)
       if (short.indexOf('deepseek') === 0) {
         if (/(^|[-_.])flash($|[-_.0-9])/.test(short)) {
           const key = keys.find((item) => item.indexOf('flash') >= 0)
-          if (key) return models[key]
+          if (key && hasOwn(key)) return models[key]
         }
         if (/(^|[-_.])pro($|[-_.0-9])/.test(short)) {
           const key = keys.find((item) => item.indexOf('pro') >= 0)
-          if (key) return models[key]
+          if (key && hasOwn(key)) return models[key]
         }
       }
       return null
@@ -466,10 +475,12 @@ window.__ModuleLoader__.load({
       if (!groups) return result
       const priceModels = pricing && pricing.models ? pricing.models : {}
       const rate = count(usdRub)
+      let hasUsage = false
       for (const model of Object.keys(groups)) {
         const byRate = groups[model]
         if (!byRate) continue
         if (!hasTokens(byRate.peak) && !hasTokens(byRate.offPeak)) continue
+        hasUsage = true
         const price = findModelPricing(model, priceModels)
         if (!price) {
           result.missing.push(modelLabel(model))
@@ -486,6 +497,7 @@ window.__ModuleLoader__.load({
         }
         result.rub += usd * rate
       }
+      if (hasUsage && !(rate > 0)) result.missing.push('курс ЦБ')
       return result
     }
 
@@ -652,7 +664,7 @@ window.__ModuleLoader__.load({
       return safe
     }
 
-    function buildCsv(rows, pricing, usdRub) {
+    function buildCsv(rows, pricing, usdRub, timeZone) {
       const headers = [
         'Сессия',
         'Модель',
@@ -666,27 +678,44 @@ window.__ModuleLoader__.load({
         'Запросы',
         'Инструменты',
         'Стоимость (₽, оценка)',
+        'Статус',
+        'Неполная стоимость',
       ]
       const lines = [headers.map(csvCell).join(';')]
       for (const row of rows) {
         const time = (value) => {
           const number = count(value)
-          return number > 0 ? new Date(number).toISOString() : ''
+          if (!(number > 0)) return ''
+          const date = new Date(number)
+          if (Number.isNaN(date.getTime())) return ''
+          return formatDay(number, timeZone) + ', ' + formatClock(number, timeZone)
         }
-        const cost = row && !row.error ? costOfUsage(row.models, pricing, usdRub) : null
+        const failed = Boolean(row && row.error)
+        const cost = row && !failed ? costOfUsage(row.models, pricing, usdRub) : null
+        const failedValue = failed ? '—' : null
         const values = [
           row ? sessionTitle(row) : '',
           row && Array.isArray(row.modelNames) ? row.modelNames.join('; ') : '',
           row && row.folder ? row.folder : '',
           row ? time(row.createdAt) : '',
           row ? time(count(row.lastActiveAt) || count(row.createdAt)) : '',
-          row ? count(row.input) : 0,
-          row ? count(row.cacheRead) : 0,
-          row ? count(row.cacheWrite) : 0,
-          row ? count(row.output) : 0,
-          row ? count(row.requests) : 0,
-          row ? count(row.toolCalls) : 0,
-          cost && !cost.missing.length ? cost.rub.toFixed(4).replace('.', ',') : '',
+          failedValue !== null ? failedValue : row ? count(row.input) : 0,
+          failedValue !== null ? failedValue : row ? count(row.cacheRead) : 0,
+          failedValue !== null ? failedValue : row ? count(row.cacheWrite) : 0,
+          failedValue !== null ? failedValue : row ? count(row.output) : 0,
+          failedValue !== null ? failedValue : row ? count(row.requests) : 0,
+          failedValue !== null ? failedValue : row ? count(row.toolCalls) : 0,
+          cost
+            ? cost.missing && cost.missing.length
+              ? !(cost.rub > 0)
+                ? '—*'
+                : cost.rub.toFixed(4).replace('.', ',') + '*'
+              : cost.rub.toFixed(4).replace('.', ',')
+            : failed
+              ? '—'
+              : '',
+          failed ? 'ошибка' : 'ok',
+          failed ? '—' : cost && cost.missing && cost.missing.length ? 'да' : 'нет',
         ]
         lines.push(values.map(csvCell).join(';'))
       }
@@ -696,7 +725,7 @@ window.__ModuleLoader__.load({
     function buildVisibleCsv(rows, options, pricing, usdRub) {
       const filtered = filterRows(rows, options)
       const sorted = sortRows(filtered, options.sortKey, options.sortDir, pricing, usdRub)
-      return buildCsv(sorted, pricing, usdRub)
+      return buildCsv(sorted, pricing, usdRub, options.timeZone)
     }
 
     function formatEstimate(cost) {
@@ -706,6 +735,16 @@ window.__ModuleLoader__.load({
         return formatRub(cost.rub) + '*'
       }
       return formatRub(cost.rub)
+    }
+
+    function costWarning(cost) {
+      if (!cost || !cost.missing || !cost.missing.length) return undefined
+      const rateMissing = cost.missing.includes('курс ЦБ')
+      const models = cost.missing.filter((model) => model !== 'курс ЦБ')
+      const parts = []
+      if (models.length) parts.push(text('missingPrices', { models: models.join(', ') }))
+      if (rateMissing) parts.push(text('missingRate'))
+      return parts.join(' ')
     }
 
     function fetchErrorMessage(error) {
@@ -814,10 +853,7 @@ window.__ModuleLoader__.load({
             className: 'dxp-metric-cost',
             label: text('metricCost'),
             value: formatEstimate(cost),
-            valueTitle:
-              cost.missing && cost.missing.length
-                ? text('missingPrices', { models: cost.missing.join(', ') })
-                : undefined,
+            valueTitle: costWarning(cost),
           }),
           h(Metric, {
             label: text('metricInput'),
@@ -968,6 +1004,10 @@ window.__ModuleLoader__.load({
       }, text('assumption'))
     }
 
+    function isAssumptionPrice(model, price, historicalKeys) {
+      return Boolean(price && price.assumption === true) || historicalKeys.has(model)
+    }
+
     function TariffDetails(props) {
       const pricing = props.pricing
       const models = pricing && pricing.models ? Object.keys(pricing.models) : []
@@ -990,7 +1030,7 @@ window.__ModuleLoader__.load({
               return h('tr', { key: model },
                 h('td', { className: 'dxp-tariff-model' },
                   modelLabel(model),
-                  historicalKeys.has(model) ? h(AssumptionBadge) : null,
+                  isAssumptionPrice(model, price, historicalKeys) ? h(AssumptionBadge) : null,
                 ),
                 h(RateCell, { rates: price.cacheHit }),
                 h(RateCell, { rates: price.cacheMiss }),
@@ -1025,13 +1065,14 @@ window.__ModuleLoader__.load({
             ),
             h('tbody', null, items.map((item) => {
               const cost = { rub: item.cost, missing: item.missing || [] }
+              const costTitle = costWarning(cost)
               return h('tr', { key: item.key },
                 h('td', { className: 'dxp-tariff-model' }, item.label),
                 h('td', { className: 'dxp-num' }, formatTokens(item.input)),
                 h('td', { className: 'dxp-num' }, formatTokens(item.output)),
                 h('td', { className: 'dxp-num' }, formatRub(item.peakCost)),
                 h('td', { className: 'dxp-num' }, formatRub(item.offPeakCost)),
-                h('td', { className: 'dxp-num dxp-cost' }, formatEstimate(cost)),
+                h('td', { className: 'dxp-num dxp-cost', title: costTitle }, formatEstimate(cost)),
               )
             })),
           ),
@@ -1050,9 +1091,7 @@ window.__ModuleLoader__.load({
       const title = sessionTitle(row)
       const number = (value) => (failed ? '—' : formatTokens(value))
       const costTitle =
-        !failed && cost.missing && cost.missing.length
-          ? text('missingPrices', { models: cost.missing.join(', ') })
-          : undefined
+        failed ? undefined : costWarning(cost)
       return h('tr', { className: failed ? 'dxp-row-error' : undefined },
         h('td', { className: 'dxp-cell-session' },
           h('span', { className: 'dxp-session-name', title }, title),
@@ -1104,6 +1143,16 @@ window.__ModuleLoader__.load({
 
     const EMPTY_ROWS = []
 
+    function useNow(intervalMs) {
+      const [now, setNow] = React.useState(() => Date.now())
+      React.useEffect(() => {
+        if (typeof window === 'undefined') return undefined
+        const timer = window.setInterval(() => setNow(Date.now()), intervalMs || 60000)
+        return () => window.clearInterval(timer)
+      }, [intervalMs])
+      return now
+    }
+
     function SpendPanel() {
       const stats = useStats()
       const data = stats.state.data
@@ -1125,10 +1174,10 @@ window.__ModuleLoader__.load({
         [rows],
       )
       const missingModels = React.useMemo(() => collectMissingModels(rows, pricing), [rows, pricing])
-      const now = Date.now()
+      const now = useNow(60 * 1000)
       const filteredRows = React.useMemo(
         () => filterRows(rows, { query, period, now, timeZone }),
-        [rows, query, period, timeZone, generatedAt],
+        [rows, query, period, now, timeZone, generatedAt],
       )
       const sortedRows = React.useMemo(
         () => sortRows(filteredRows, sortKey, sortDir, pricing, usdRub),
@@ -1140,7 +1189,7 @@ window.__ModuleLoader__.load({
       )
       const modelItems = React.useMemo(
         () => modelSummaryForPeriod(rows, { query, period, now, timeZone }, pricing, usdRub),
-        [rows, query, period, timeZone, generatedAt, pricing, usdRub],
+        [rows, query, period, now, timeZone, generatedAt, pricing, usdRub],
       )
       const busy = stats.state.status === 'loading' || stats.state.status === 'refreshing'
 
@@ -1235,6 +1284,23 @@ window.__ModuleLoader__.load({
           setSortDir(key === 'session' ? 'asc' : 'desc')
         }
       }
+      const onSortSelect = (key) => {
+        if (sortKey === key) return
+        setSortKey(key)
+        setSortDir(key === 'session' ? 'asc' : 'desc')
+      }
+      const toggleSortDir = () => {
+        setSortDir((previous) => (previous === 'asc' ? 'desc' : 'asc'))
+      }
+      const sortOptions = [
+        ['session', 'colSession'],
+        ['date', 'colDate'],
+        ['input', 'colInput'],
+        ['output', 'colOutput'],
+        ['requests', 'colRequests'],
+        ['tools', 'colTools'],
+        ['cost', 'colCost'],
+      ]
       const sortMark = (key) => (sortKey === key ? (sortDir === 'asc' ? ' ▲' : ' ▼') : '')
       const sortHeader = (key, label, numeric, title) =>
         h('th', {
@@ -1302,6 +1368,24 @@ window.__ModuleLoader__.load({
             onClick: downloadCsv,
             disabled: !sortedRows.length,
           }, text('exportCsvCount', { count: sortedRows.length })),
+          h('div', { className: 'dxp-mobile-sort' },
+            h('span', { 'aria-hidden': true }, text('sortLabel')),
+            h('select', {
+              className: 'dxp-select',
+              value: sortKey,
+              'aria-label': text('sortLabel'),
+              onChange: (event) => onSortSelect(event.target.value),
+            }, sortOptions.map(([key, labelKey]) =>
+              h('option', { key, value: key }, text(labelKey)),
+            )),
+            h('button', {
+              className: 'dxp-btn dxp-sort-dir',
+              type: 'button',
+              'aria-label': sortDir === 'asc' ? text('sortAscending') : text('sortDescending'),
+              title: sortDir === 'asc' ? text('sortAscending') : text('sortDescending'),
+              onClick: toggleSortDir,
+            }, sortDir === 'asc' ? '↑' : '↓'),
+          ),
         )
         : null
 
@@ -1484,6 +1568,7 @@ window.__ModuleLoader__.load({
       '.dxp-model-table td{padding:6px 10px}',
       '.dxp-table-scroll{overflow-x:auto}',
       '.dxp-toolbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:6px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
+      '.dxp-mobile-sort{display:none}',
       '.dxp-input,.dxp-select{height:36px;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;padding:0 10px}',
       '.dxp-input{min-width:220px;flex:1 1 260px;max-width:440px}',
       '.dxp-period{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}',
@@ -1522,6 +1607,9 @@ window.__ModuleLoader__.load({
       '.dxp-head-side{width:100%;align-items:flex-start}',
       '.dxp-head-note{text-align:left;max-width:none}',
       '.dxp-toolbar{align-items:stretch}',
+      '.dxp-mobile-sort{display:flex;align-items:center;gap:6px;flex:1 1 100%;font-size:12px;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-mobile-sort .dxp-select{flex:1;min-width:0}',
+      '.dxp-mobile-sort .dxp-sort-dir{padding:0 10px}',
       '.dxp-input{min-width:0;max-width:none}',
       '.dxp-table.dxp-sessions-table{display:block;width:100%;border-collapse:separate}',
       '.dxp-table.dxp-sessions-table thead{display:none}',
@@ -1634,6 +1722,7 @@ window.__ModuleLoader__.load({
         buildCsv,
         buildVisibleCsv,
         collectMissingModels,
+        costWarning,
         collectHistoricalKeys,
         costOfUsage,
         csvCell,
@@ -1643,6 +1732,7 @@ window.__ModuleLoader__.load({
         formatClock,
         formatDay,
         formatEstimate,
+        isAssumptionPrice,
         formatRub,
         formatTokens,
         modelLabel,

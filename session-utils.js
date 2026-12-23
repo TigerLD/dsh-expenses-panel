@@ -40,7 +40,7 @@ function emptyTotals() {
     output: 0,
     requests: 0,
     toolCalls: 0,
-    models: {},
+    models: Object.create(null),
   }
 }
 
@@ -125,7 +125,7 @@ function tariffHistoryFor(time) {
 }
 
 function historicalModelMatch(model, models) {
-  if (models[model]) return model
+  if (Object.prototype.hasOwnProperty.call(models, model)) return model
   const names = Object.keys(models)
   if (/(^|[-_.])flash($|[-_.0-9])/.test(model)) {
     return names.find((name) => /(^|[-_.])flash($|[-_.0-9])/.test(name)) || null
@@ -143,7 +143,12 @@ function historicalTariffKey(model, effectiveFromUtc) {
 /** Общая заготовка строки сессии: поля заголовка и нулевые счётчики. */
 function baseRow(header) {
   const createdAt =
-    typeof header.createdAt === 'number' && Number.isFinite(header.createdAt) ? header.createdAt : 0
+    typeof header.createdAt === 'number' &&
+    Number.isSafeInteger(header.createdAt) &&
+    header.createdAt >= 0 &&
+    header.createdAt <= 8.64e15
+      ? header.createdAt
+      : 0
   return {
     id: header.id,
     createdAt,
@@ -156,7 +161,7 @@ function baseRow(header) {
     output: 0,
     requests: 0,
     toolCalls: 0,
-    models: {},
+    models: Object.create(null),
     modelNames: [],
     today: emptyTotals(),
     skippedUsage: 0,

@@ -368,7 +368,7 @@ try {
   }
 
   const interactionPage = await openPage(browser, 'data', 'light', 1280)
-  await interactionPage.locator('.dxp-toolbar button').last().focus()
+  await interactionPage.locator('.dxp-toolbar button', { hasText: 'Скачать CSV' }).focus()
   const expectedSortLabels = ['Сессия', 'Дата', 'Вход', 'Выход', 'Запросы', 'Инструменты', 'Стоимость']
   const visitedSortLabels = []
   let activeSortText = ''
@@ -452,6 +452,60 @@ try {
     `Сортировка: повторный мышиный клик не переключил направление или порядок (${mouseAriaSortSecond})`,
   )
   await mousePage.close()
+
+  for (const mobileWidth of [360, 390]) {
+    const mobilePage = await openPage(browser, 'data', 'light', mobileWidth)
+    const mobileSort = mobilePage.locator('.dxp-mobile-sort')
+    check(
+      await mobileSort.isVisible(),
+      `Сортировка: на ${mobileWidth} px нет доступных элементов сортировки`,
+    )
+    const mobileSelect = mobileSort.locator('select')
+    const mobileDir = mobileSort.locator('.dxp-sort-dir')
+    const beforeMobile = await sessionOrder(mobilePage)
+    await mobileSelect.selectOption('cost')
+    const afterMobileSelect = await sessionOrder(mobilePage)
+    const mobileAriaDesc = await mobilePage.evaluate(() => {
+      const th = Array.from(document.querySelectorAll('.dxp-sessions-table th')).find((el) =>
+        el.textContent.includes('Стоимость'),
+      )
+      return th ? th.getAttribute('aria-sort') : null
+    })
+    check(
+      JSON.stringify(afterMobileSelect) !== JSON.stringify(beforeMobile) && mobileAriaDesc === 'descending',
+      `Сортировка: выбор «Стоимость» на ${mobileWidth} px не изменил порядок или aria-sort (${mobileAriaDesc})`,
+    )
+    await mobileDir.click()
+    const afterMobileDir = await sessionOrder(mobilePage)
+    const mobileAriaAsc = await mobilePage.evaluate(() => {
+      const th = Array.from(document.querySelectorAll('.dxp-sessions-table th')).find((el) =>
+        el.textContent.includes('Стоимость'),
+      )
+      return th ? th.getAttribute('aria-sort') : null
+    })
+    check(
+      JSON.stringify(afterMobileDir) !== JSON.stringify(afterMobileSelect) && mobileAriaAsc === 'ascending',
+      `Сортировка: переключение направления на ${mobileWidth} px не изменило порядок или aria-sort (${mobileAriaAsc})`,
+    )
+    await mobilePage.close()
+  }
+
+  const clockPage = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  await clockPage.clock.install({ time: new Date(Date.UTC(2026, 11, 23, 23, 59, 30)) })
+  await clockPage.goto(`${origin}/docs/stand/index.html?state=data&theme=light`, { waitUntil: 'load' })
+  await clockPage.waitForSelector('.dxp-table:not(.dxp-model-table) tbody tr')
+  await clockPage.locator('.dxp-period select').selectOption('today')
+  const todayBefore = await clockPage.locator('.dxp-table:not(.dxp-model-table) tbody tr').count()
+  check(todayBefore > 0, 'Фильтр «Сегодня»: до полуночи должны быть строки за сегодня')
+  await clockPage.clock.fastForward(2 * 60 * 1000)
+  await clockPage.waitForFunction(
+    () => !document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr'),
+    null,
+    { timeout: 3000 },
+  )
+  const todayAfter = await clockPage.locator('.dxp-table:not(.dxp-model-table) tbody tr').count()
+  check(todayAfter === 0, 'Фильтр «Сегодня»: после полуночи фильтр должен пересчитаться без generatedAt')
+  await clockPage.close()
 } finally {
   await browser.close()
   server.close()

@@ -229,7 +229,7 @@ test('тарифы, курс, модели провайдеров и разби�
     state.calls = 0
     await plugin.get('/expenses-panel/data')
     assert.deepEqual(plugin.readCalls, ['s2'])
-    assert.deepEqual(plugin.titleCalls, ['s2'], 'заголовок законченной сессии берётся из кеша')
+    assert.deepEqual(plugin.titleCalls, [], 'заголовок live-сессии тоже кешируется по TTL')
     assert.equal(state.calls, 0)
 
     // refresh=1 перечитывает журналы, но не тарифы/курс.

@@ -622,3 +622,119 @@ test('нераспознанное расписание пиковых часо�
   assert.ok(warning.includes('Расписание пиковых часов'))
   assert.ok(warning.includes('встроенные'))
 })
+
+test('служебные имена моделей не читают унаследованные свойства', () => {
+  for (const name of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+    assert.equal(helpers.findModelPricing(name, {}), null, name)
+  }
+  const groups = {
+    constructor: {
+      peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    },
+  }
+  const cost = helpers.costOfUsage(groups, { models: {} }, 100)
+  assert.equal(cost.rub, 0)
+  assert.ok(cost.missing.includes('constructor'))
+})
+
+test('нулевое и невалидное время не показывается как 1970 год', () => {
+  for (const value of [0, undefined, null, NaN, -1, 1e21]) {
+    assert.equal(helpers.formatDay(value, 'UTC'), '—')
+    assert.equal(helpers.formatClock(value, 'UTC'), '')
+  }
+})
+
+test('CSV не падает на дате вне диапазона и использует пояс сервера', () => {
+  const ts = Date.UTC(2026, 11, 16, 10, 0, 0)
+  const row = {
+    id: 'date',
+    title: 'Date',
+    folder: '',
+    modelNames: ['deepseek-flash'],
+    createdAt: ts,
+    lastActiveAt: ts,
+    models: {},
+  }
+  const csv = helpers.buildCsv([row], PRICING, 100, 'Europe/Moscow')
+  assert.ok(csv.includes(helpers.formatDay(ts, 'Europe/Moscow') + ', ' + helpers.formatClock(ts, 'Europe/Moscow')))
+  assert.ok(csv.includes('13:00'))
+  assert.equal(csv.includes('T10:00:00.000Z'), false)
+  const invalid = helpers.buildCsv([{ ...row, createdAt: 1e21, lastActiveAt: 1e21 }], PRICING, 100, 'UTC')
+  assert.equal(invalid.includes('1970'), false)
+})
+
+test('CSV сохраняет частичную стоимость и явно помечает ошибки', () => {
+  const ts = Date.UTC(2026, 11, 20, 10, 0, 0)
+  const peak = { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const partial = {
+    id: 'partial',
+    title: 'Partial',
+    folder: '',
+    modelNames: ['deepseek-flash'],
+    createdAt: ts,
+    lastActiveAt: ts,
+    input: 1000000,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 1,
+    toolCalls: 0,
+    models: {
+      'deepseek-flash': { peak, offPeak: zero },
+      constructor: { peak: { ...zero, input: 1 }, offPeak: zero },
+    },
+  }
+  const partialColumns = helpers
+    .buildCsv([partial], PRICING, 100, 'UTC')
+    .slice(1)
+    .trim()
+    .split('\r\n')[1]
+    .split(';')
+  assert.equal(partialColumns[11], '30,0000*')
+  assert.equal(partialColumns[12], 'ok')
+  assert.equal(partialColumns[13], 'да')
+
+  const failed = { ...partial, id: 'failed', error: 'не удалось прочитать журнал сессии', input: 5, requests: 2 }
+  const failedColumns = helpers
+    .buildCsv([failed], PRICING, 100, 'UTC')
+    .slice(1)
+    .trim()
+    .split('\r\n')[1]
+    .split(';')
+  assert.deepEqual(failedColumns.slice(5, 11), ['—', '—', '—', '—', '—', '—'])
+  assert.equal(failedColumns[11], '—')
+  assert.equal(failedColumns[12], 'ошибка')
+  assert.equal(failedColumns[13], '—')
+})
+
+test('нулевой курс даёт предупреждение вместо нулевой стоимости', () => {
+  const groups = {
+    'deepseek-flash': {
+      peak: { input: 1000000, cacheRead: 0, cacheWrite: 0, output: 0 },
+      offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+    },
+  }
+  const cost = helpers.costOfUsage(groups, PRICING, 0)
+  assert.equal(cost.rub, 0)
+  assert.ok(cost.missing.includes('курс ЦБ'))
+  assert.equal(helpers.formatEstimate(cost), '—*')
+  const warning = helpers.costWarning(cost)
+  assert.ok(warning.includes('курса ЦБ'))
+  assert.equal(warning.includes('для моделей'), false)
+  const columns = helpers
+    .buildCsv([{ id: 'zero-rate', title: 'Zero', folder: '', modelNames: [], createdAt: 0, models: groups }], PRICING, 0, 'UTC')
+    .slice(1)
+    .trim()
+    .split('\r\n')[1]
+    .split(';')
+  assert.equal(columns[11], '—*')
+  assert.equal(columns[13], 'да')
+})
+
+test('бейдж допущения не зависит от фильтра строк', () => {
+  assert.equal(helpers.isAssumptionPrice('historical', { assumption: true }, new Set()), true)
+  assert.equal(helpers.isAssumptionPrice('historical', {}, new Set(['historical'])), true)
+  assert.equal(helpers.isAssumptionPrice('current', {}, new Set()), false)
+})
