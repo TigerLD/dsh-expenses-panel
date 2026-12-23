@@ -15,6 +15,7 @@ node scripts/verify-layout.mjs
 Параметры страницы:
 
 - `state=data|loading|error|empty` — состояние панели;
+- `state=pricing-error|rate-fallback` — успешный отчёт с ошибкой обновления тарифов или резервным курсом;
 - `theme=light|dark` — тема стенда.
 
 Для запуска скриншотов:

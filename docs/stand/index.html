@@ -42,6 +42,34 @@
               },
             })
           }
+          if (state === 'pricing-error') {
+            return Promise.resolve({
+              ok: true,
+              async json() {
+                return {
+                  ...payload,
+                  pricing: { ...payload.pricing, error: 'сеть недоступна' },
+                }
+              },
+            })
+          }
+          if (state === 'rate-fallback') {
+            return Promise.resolve({
+              ok: true,
+              async json() {
+                return {
+                  ...payload,
+                  rate: {
+                    ...payload.rate,
+                    fetchedAt: null,
+                    live: false,
+                    date: '',
+                    error: 'сеть недоступна',
+                  },
+                }
+              },
+            })
+          }
           return Promise.resolve({
             ok: true,
             async json() {

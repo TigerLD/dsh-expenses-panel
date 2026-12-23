@@ -577,3 +577,30 @@ test('колонки пик и непик в сводке подписаны в 
   assert.equal(helpers.text('peakRub'), 'Пик, ₽')
   assert.equal(helpers.text('offPeakRub'), 'Непик, ₽')
 })
+
+test('предупреждение об ошибке источников различает кэш и резервные данные', () => {
+  assert.equal(helpers.sourceFailureText({}, {}), '')
+
+  const cachedPricing = helpers.sourceFailureText(
+    { error: 'сеть недоступна', fetchedAt: 123 },
+    {},
+  )
+  assert.ok(cachedPricing.includes('тарифы DeepSeek'))
+  assert.ok(cachedPricing.includes('последние данные'))
+  assert.equal(cachedPricing.includes('встроенные значения'), false)
+
+  const fallbackRate = helpers.sourceFailureText(
+    {},
+    { error: 'сеть недоступна', fetchedAt: 0 },
+  )
+  assert.ok(fallbackRate.includes('курс ЦБ'))
+  assert.ok(fallbackRate.includes('встроенные значения'))
+  assert.equal(fallbackRate.includes('невозможно'), false)
+
+  const mixed = helpers.sourceFailureText(
+    { error: 'сеть недоступна', fetchedAt: 123 },
+    { error: 'сеть недоступна', fetchedAt: 0 },
+  )
+  assert.ok(mixed.includes('тарифы DeepSeek') && mixed.includes('последние данные'))
+  assert.ok(mixed.includes('курс ЦБ') && mixed.includes('встроенные значения'))
+})

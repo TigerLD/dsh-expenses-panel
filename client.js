@@ -842,6 +842,25 @@ window.__ModuleLoader__.load({
       return rateText
     }
 
+    function sourceFailureText(pricing, rate) {
+      const messages = []
+      if (pricing && pricing.error) {
+        messages.push(
+          text(pricing.fetchedAt ? 'ratesFailed' : 'ratesBuiltinFallback', {
+            what: text('pricingWord'),
+          }),
+        )
+      }
+      if (rate && rate.error) {
+        messages.push(
+          text(rate.fetchedAt ? 'ratesFailed' : 'ratesBuiltinFallback', {
+            what: text('rateWord'),
+          }),
+        )
+      }
+      return messages.join(' ')
+    }
+
     function SourceInfo(props) {
       const pricing = props.pricing || {}
       const rate = props.rate || {}
@@ -856,29 +875,11 @@ window.__ModuleLoader__.load({
         pricesText = text('pricesLineBuiltin')
       }
 
-      const failedParts = []
-      let builtin = false
-      if (pricing.error) {
-        failedParts.push(text('pricingWord'))
-        if (!pricing.fetchedAt) builtin = true
-      }
-      if (rate.error) {
-        failedParts.push(text('rateWord'))
-        if (!rate.fetchedAt) builtin = true
-      }
-      const failureText = failedParts.length
-        ? text(builtin ? 'ratesBuiltinFallback' : 'ratesFailed', {
-          what: failedParts.join(' и '),
-        })
-        : null
       return h('div', { className: 'dxp-rates' },
         h('div', { className: 'dxp-rates-line', 'aria-live': 'polite' },
           h('span', null, rateText),
           h('span', null, pricesText),
         ),
-        failureText
-          ? h('div', { className: 'dxp-rates-error', role: 'status' }, failureText)
-          : null,
         h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing, props.timeZone)),
         h('div', { className: 'dxp-rates-note' }, text('costNote')),
         props.holidaysExpireSoon
@@ -1051,6 +1052,12 @@ window.__ModuleLoader__.load({
                 : row.folder || baseName(row.cwd) || '',
             }, meta, historical ? h(AssumptionBadge) : null)
             : null,
+          h('span', { className: 'dxp-mobile-cost' },
+            h('span', { className: 'dxp-mobile-cost-label' }, text('colCost')),
+            h('span', { className: 'dxp-mobile-cost-value', title: costTitle },
+              failed ? '—' : formatEstimate(cost),
+            ),
+          ),
         ),
         h('td', {
           'data-label': text('colDate'),
@@ -1182,6 +1189,11 @@ window.__ModuleLoader__.load({
           h('span', null, stats.state.error || text('loadError')),
           h('button', { className: 'dxp-btn', type: 'button', onClick: stats.refreshLogs }, text('retry')),
         )
+        : null
+
+      const sourceWarningText = data ? sourceFailureText(pricing, rate) : ''
+      const sourceWarning = sourceWarningText
+        ? h('div', { className: 'dxp-notice-inline dxp-source-warning', role: 'status' }, sourceWarningText)
         : null
 
       const missingNotice = missingModels.length
@@ -1358,6 +1370,7 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dxp-body' },
           h('div', { className: 'dxp-inner' },
             banner,
+            sourceWarning,
             cards,
             missingNotice,
             partial,
@@ -1479,9 +1492,11 @@ window.__ModuleLoader__.load({
       '.dxp-date{display:block;white-space:nowrap}',
       '.dxp-date-time{display:block;font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
       '.dxp-cost{font-weight:600}',
+      '.dxp-mobile-cost{display:none}',
       '.dxp-badge{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--dsw-alias-border-l2);border-radius:4px;color:var(--dsw-alias-state-warn-primary);font-size:10px;line-height:16px;vertical-align:1px;white-space:nowrap}',
       '.dxp-notice{padding:36px 16px;text-align:center;color:var(--dsw-alias-label-secondary);font-size:13px}',
       '.dxp-notice-inline{padding:6px 9px;margin-bottom:5px;text-align:left;font-size:12px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary)}',
+      '.dxp-notice-inline.dxp-source-warning{color:var(--dsw-alias-state-error-primary)}',
       '.dxp-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-state-error-primary);font-size:12px}',
       '.dxp-foot{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:14px;font-size:11.5px;color:var(--dsw-alias-label-secondary)}',
       '@media (min-width:1000px){',
@@ -1498,11 +1513,14 @@ window.__ModuleLoader__.load({
       '.dxp-table.dxp-sessions-table thead{display:none}',
       '.dxp-table.dxp-sessions-table tbody{display:block}',
       '.dxp-table.dxp-sessions-table tr{display:flex;flex-direction:column;margin:0 0 10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1)}',
-      '.dxp-table.dxp-sessions-table td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:auto;padding:3px 0;border:none;text-align:right;order:2}',
+      '.dxp-table.dxp-sessions-table td{display:flex;justify-content:space-between;align-items:baseline;gap:12px;width:auto;padding:3px 0;border:none;text-align:right}',
       '.dxp-table.dxp-sessions-table td::before{content:attr(data-label);color:var(--dsw-alias-label-secondary);font-size:12px;text-align:left;flex:0 0 auto}',
-      '.dxp-table.dxp-sessions-table td.dxp-cell-session{display:block;text-align:left;padding:0 0 8px;order:0}',
+      '.dxp-table.dxp-sessions-table td.dxp-cell-session{display:block;text-align:left;padding:0 0 8px}',
       '.dxp-table.dxp-sessions-table td.dxp-cell-session::before{content:none}',
-      '.dxp-table.dxp-sessions-table td.dxp-cost{order:1;margin:2px 0 6px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1);border-bottom:1px solid var(--dsw-alias-border-l1);font-size:14px}',
+      '.dxp-table.dxp-sessions-table td.dxp-cost{display:none}',
+      '.dxp-mobile-cost{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin:8px 0 2px;padding:8px 0;border-top:1px solid var(--dsw-alias-border-l1);border-bottom:1px solid var(--dsw-alias-border-l1);font-size:14px;font-weight:600;color:var(--dsw-alias-label-primary)}',
+      '.dxp-mobile-cost-label{font-size:12px;font-weight:400;color:var(--dsw-alias-label-secondary)}',
+      '.dxp-mobile-cost-value{font-variant-numeric:tabular-nums;white-space:nowrap}',
       '.dxp-cell-session{min-width:0;max-width:none}',
       '.dxp-session-name{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}',
       '.dxp-session-meta{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}',
@@ -1621,6 +1639,7 @@ window.__ModuleLoader__.load({
         rateSummary,
         rowHasHistorical,
         sessionMeta,
+        sourceFailureText,
         text,
         titleWithVersion,
         sortRows,

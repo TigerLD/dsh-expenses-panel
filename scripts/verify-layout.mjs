@@ -55,7 +55,7 @@ async function openPage(browser, state, theme, width, height = 900) {
   await page.goto(`${origin}/docs/stand/index.html?state=${state}&theme=${theme}`, {
     waitUntil: 'load',
   })
-  if (state === 'data') {
+  if (['data', 'pricing-error', 'rate-fallback'].includes(state)) {
     await page.waitForSelector('.dxp-table:not(.dxp-model-table) tbody tr')
   } else if (state === 'loading') {
     await page.waitForFunction(() => document.body.innerText.includes('Считаем сессии'))
@@ -118,29 +118,51 @@ try {
             )
           }
 
+          if (width <= 1000) {
+            const mobileOrder = await page.evaluate(() => {
+              const row = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr')
+              if (!row) return null
+              const session = row.querySelector('.dxp-cell-session')
+              const mobileCost = row.querySelector('.dxp-mobile-cost')
+              const costCell = row.querySelector('td.dxp-cost')
+              const dateCell = row.querySelector('td[data-label]')
+              if (!session || !mobileCost || !costCell || !dateCell) return null
+              const mobileRect = mobileCost.getBoundingClientRect()
+              const dateRect = dateCell.getBoundingClientRect()
+              const dateText = dateCell.innerText.trim().split('\n')[0]
+              const text = row.innerText
+              return {
+                costInSession: session.contains(mobileCost),
+                costCellHidden: getComputedStyle(costCell).display === 'none',
+                cssOrders: Array.from(row.querySelectorAll('td')).map(
+                  (cell) => getComputedStyle(cell).order,
+                ),
+                visualCostBeforeDate: mobileRect.top <= dateRect.top,
+                domTextOrder:
+                  text.indexOf('Стоимость') >= 0 &&
+                  text.indexOf('Стоимость') < text.indexOf(dateText),
+              }
+            })
+            check(
+              mobileOrder &&
+                mobileOrder.costInSession &&
+                mobileOrder.costCellHidden &&
+                mobileOrder.cssOrders.every((value) => value === '0') &&
+                mobileOrder.visualCostBeforeDate &&
+                mobileOrder.domTextOrder,
+              `Доступность: порядок карточки не совпадает с DOM при ${theme}/${width}: ${JSON.stringify(mobileOrder)}`,
+            )
+          }
+
           if (width <= 640) {
             const costVisible = await page.evaluate(() => {
               const body = document.querySelector('.dxp-body').getBoundingClientRect()
-              const cost = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr .dxp-cost')
+              const cost = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr .dxp-mobile-cost')
               if (!cost) return false
               const rect = cost.getBoundingClientRect()
               return rect.left >= body.left - 1 && rect.right <= body.right + 1
             })
             check(costVisible, `B2: стоимость не видна без прокрутки при ${theme}/${width}`)
-
-            const mobileOrder = await page.evaluate(() => {
-              const row = document.querySelector('.dxp-table:not(.dxp-model-table) tbody tr')
-              if (!row) return []
-              return Array.from(row.querySelectorAll('td'))
-                .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top)
-                .map((cell) => cell.className)
-            })
-            check(
-              mobileOrder.length > 0 &&
-                mobileOrder[0].includes('dxp-cell-session') &&
-                mobileOrder[1].includes('dxp-cost'),
-              `B2: на ${theme}/${width} стоимость должна идти сразу после названия сессии: ${JSON.stringify(mobileOrder)}`,
-            )
           }
 
           const numericHeaders = await page.evaluate(() =>
@@ -190,23 +212,102 @@ try {
     }
   }
 
+  const successPage = await openPage(browser, 'data', 'light', 1280)
+  check(
+    (await successPage.locator('.dxp-source-warning').count()) === 0,
+    'Источники: при успешном обновлении предупреждение не должно показываться',
+  )
+  await successPage.close()
+
+  for (const scenario of [
+    {
+      state: 'pricing-error',
+      expected: ['тарифы DeepSeek', 'последние данные'],
+    },
+    {
+      state: 'rate-fallback',
+      expected: ['курс ЦБ', 'встроенные значения'],
+    },
+  ]) {
+    const page = await openPage(browser, scenario.state, 'light', 1280)
+    const info = await page.evaluate(() => {
+      const warning = document.querySelector('.dxp-source-warning')
+      const table = document.querySelector('.dxp-table:not(.dxp-model-table)')
+      const cards = document.querySelector('.dxp-cards')
+      const cost = document.querySelector('.dxp-metric-cost .dxp-metric-value')
+      return {
+        warningCount: document.querySelectorAll('.dxp-source-warning').length,
+        warningText: warning ? warning.textContent : '',
+        warningTop: warning ? warning.getBoundingClientRect().top : null,
+        tableTop: table ? table.getBoundingClientRect().top : null,
+        cardsTop: cards ? cards.getBoundingClientRect().top : null,
+        duplicateInSources: document.querySelectorAll('.dxp-rates-error').length,
+        costText: cost ? cost.textContent : '',
+      }
+    })
+    check(info.warningCount === 1, `${scenario.state}: ожидалось одно предупреждение`)
+    for (const part of scenario.expected) {
+      check(info.warningText.includes(part), `${scenario.state}: в предупреждении нет «${part}»`)
+    }
+    check(!info.warningText.includes('невозможно'), `${scenario.state}: ложное сообщение о невозможности расчёта`)
+    check(
+      info.warningTop !== null &&
+        info.tableTop !== null &&
+        info.cardsTop !== null &&
+        info.warningTop < info.tableTop &&
+        info.warningTop < info.cardsTop,
+      `${scenario.state}: предупреждение должно быть выше таблицы и карточек: ${JSON.stringify(info)}`,
+    )
+    check(info.duplicateInSources === 0, `${scenario.state}: предупреждение дублируется в SourceInfo`)
+    check(info.costText && info.costText !== '—' && info.costText !== '—*', `${scenario.state}: стоимость не рассчитана`)
+    await page.close()
+  }
+
   const interactionPage = await openPage(browser, 'data', 'light', 1280)
-  const sortButton = interactionPage.locator('.dxp-sort-btn', { hasText: 'Стоимость' }).first()
-  await sortButton.click()
-  const ariaAfterFirst = await sortButton.locator('xpath=ancestor::th').getAttribute('aria-sort')
-  check(ariaAfterFirst === 'descending', `Сортировка: ожидался descending, получено ${ariaAfterFirst}`)
-  await sortButton.click()
-  const ariaAfterSecond = await sortButton.locator('xpath=ancestor::th').getAttribute('aria-sort')
-  check(ariaAfterSecond === 'ascending', `Сортировка: ожидался ascending, получено ${ariaAfterSecond}`)
-  await interactionPage.keyboard.press('Tab')
-  await interactionPage.keyboard.press('Shift+Tab')
+  await interactionPage.locator('.dxp-toolbar button').last().focus()
+  let activeSortText = ''
+  for (let index = 0; index < 12; index += 1) {
+    await interactionPage.keyboard.press('Tab')
+    activeSortText = await interactionPage.evaluate(
+      () => document.activeElement?.textContent || '',
+    )
+    if (activeSortText.includes('Стоимость')) break
+  }
+  check(
+    activeSortText.includes('Стоимость'),
+    `Доступность: к заголовку сортировки нельзя перейти с клавиатуры: «${activeSortText}»`,
+  )
   const focusOutline = await interactionPage.evaluate(() => {
     const style = getComputedStyle(document.activeElement)
-    return { style: style.outlineStyle, width: style.outlineWidth }
+    return {
+      style: style.outlineStyle,
+      width: style.outlineWidth,
+      ariaSort: document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+    }
   })
   check(
     focusOutline.style !== 'none' && focusOutline.width !== '0px',
     `Доступность: клавиатурный фокус сортировки не виден: ${JSON.stringify(focusOutline)}`,
+  )
+  check(
+    focusOutline.ariaSort === 'none',
+    `Сортировка: до активации ожидался aria-sort=none, получено ${focusOutline.ariaSort}`,
+  )
+  await interactionPage.keyboard.press('Enter')
+  const ariaAfterEnter = await interactionPage.evaluate(() =>
+    document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+  )
+  check(
+    ariaAfterEnter === 'descending',
+    `Сортировка: Enter должен включать descending, получено ${ariaAfterEnter}`,
+  )
+  await interactionPage.keyboard.press('Space')
+  const ariaAfterSpace = await interactionPage.evaluate(() =>
+    document.activeElement?.closest('th')?.getAttribute('aria-sort'),
+  )
+  check(
+    ariaAfterSpace === 'ascending',
+    `Сортировка: Space должен переключать на ascending, получено ${ariaAfterSpace}`,
   )
   await interactionPage.close()
 } finally {
