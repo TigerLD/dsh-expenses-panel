@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
+import { checkHolidaysFreshness, shouldRouteV4ProToFlash } from '../session-utils.js'
 
 const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
 const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
@@ -182,7 +183,28 @@ test('тарифы 16.08–10.09.2026 выбираются по периоду �
     assert.equal(models['deepseek-v4-flash@2026-08-16'].cacheHit.peak, 0.014)
     assert.equal(models['deepseek-v4-flash@2026-08-16'].output.peak, 1.32)
     assert.equal(models['deepseek-v4-pro@2026-08-16'].cacheMiss.offPeak, 0.66)
+    assert.equal(models['deepseek-v4-flash@2026-08-16'].assumption, true)
+    assert.equal(models['deepseek-v4-pro@2026-08-16'].assumption, true)
+    assert.equal('assumption' in models['deepseek-flash'], false)
   })
+})
+
+test('устаревший список праздников КНР попадает в предупреждение', () => {
+  const warnings = []
+  const logger = { warn: (...args) => warnings.push(args) }
+  checkHolidaysFreshness(logger, Date.UTC(2028, 0, 1))
+  assert.equal(warnings.length, 1)
+  assert.match(String(warnings[0][0]), /устарел/)
+
+  warnings.length = 0
+  checkHolidaysFreshness(logger, Date.UTC(2026, 11, 23))
+  assert.equal(warnings.length, 0)
+})
+
+test('граница маршрутизации v4-pro на Flash 14.09.2026 04:00 UTC', () => {
+  const start = Date.UTC(2026, 8, 14, 4, 0, 0)
+  assert.equal(shouldRouteV4ProToFlash(start - 1), false)
+  assert.equal(shouldRouteV4ProToFlash(start), true)
 })
 
 test('ответ не раскрывает полный путь и parentSession', async () => {

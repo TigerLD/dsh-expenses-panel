@@ -281,8 +281,7 @@ function measureUsage(usage) {
 }
 
 /** Проверяет, не устарел ли список праздников КНР. */
-function checkHolidaysFreshness(logger) {
-  const now = Date.now()
+function checkHolidaysFreshness(logger, now = Date.now()) {
   const latest = Array.from(CN_HOLIDAYS).sort().pop()
   if (latest) {
     const latestTime = Date.parse(latest + 'T23:59:59+08:00')
