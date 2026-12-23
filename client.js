@@ -92,7 +92,8 @@ window.__ModuleLoader__.load({
       pricingWord: 'тарифы DeepSeek',
       rateWord: 'курс ЦБ',
       tariffs: 'Тарифы DeepSeek (за 1 млн токенов, $)',
-      assumptionNotice: 'Исторические тарифы за 16.08–10.09.2026 — допущение: официальный архив недоступен.',
+      assumption: 'допущение',
+      assumptionHint: 'Исторические тарифы 16.08–10.09.2026 — допущение: официальный архив страницы недоступен (HTTP 429).',
       colModel: 'Модель',
       colCacheHit: 'Вход (кэш)',
       colCacheMiss: 'Вход (без кэша)',
@@ -601,6 +602,22 @@ window.__ModuleLoader__.load({
       return result
     }
 
+    function collectHistoricalKeys(rows) {
+      const keys = new Set()
+      for (const row of rows || []) {
+        const groups = row && row.models
+        if (!groups) continue
+        for (const key of Object.keys(groups)) {
+          if (key.indexOf('@') > 0) keys.add(key)
+        }
+      }
+      return keys
+    }
+
+    function rowHasHistorical(row) {
+      return collectHistoricalKeys([row]).size > 0
+    }
+
     function csvCell(value) {
       const valueString = value === undefined || value === null ? '' : String(value)
       if (/[",\r\n]/.test(valueString)) {
@@ -835,9 +852,6 @@ window.__ModuleLoader__.load({
           : null,
         h('div', { className: 'dxp-rates-note' }, peakRuleText(pricing, props.timeZone)),
         h('div', { className: 'dxp-rates-note' }, text('costNote')),
-        pricing.models && Object.values(pricing.models).some((m) => m.assumption)
-          ? h('div', { className: 'dxp-rates-note dxp-rates-error', role: 'status' }, text('assumptionNotice'))
-          : null,
         props.timeZone
           ? h('div', { className: 'dxp-rates-note' }, text('timezoneNote'))
           : null,
@@ -902,9 +916,17 @@ window.__ModuleLoader__.load({
       )
     }
 
+    function AssumptionBadge() {
+      return h('span', {
+        className: 'dxp-badge',
+        title: text('assumptionHint'),
+      }, text('assumption'))
+    }
+
     function TariffDetails(props) {
       const pricing = props.pricing
       const models = pricing && pricing.models ? Object.keys(pricing.models) : []
+      const historicalKeys = props.historicalKeys || new Set()
       if (!models.length) return null
       return h('details', { className: 'dxp-tariffs' },
         h('summary', { className: 'dxp-tariffs-summary' }, text('tariffs')),
@@ -921,7 +943,10 @@ window.__ModuleLoader__.load({
             h('tbody', null, models.map((model) => {
               const price = pricing.models[model]
               return h('tr', { key: model },
-                h('td', { className: 'dxp-tariff-model' }, modelLabel(model)),
+                h('td', { className: 'dxp-tariff-model' },
+                  modelLabel(model),
+                  historicalKeys.has(model) ? h(AssumptionBadge) : null,
+                ),
                 h(RateCell, { rates: price.cacheHit }),
                 h(RateCell, { rates: price.cacheMiss }),
                 h(RateCell, { rates: price.output }),
@@ -973,6 +998,7 @@ window.__ModuleLoader__.load({
       const activeAt = count(row.lastActiveAt) || count(row.createdAt)
       const cost = costOfUsage(row.models, props.pricing, props.usdRub)
       const meta = sessionMeta(row)
+      const historical = rowHasHistorical(row)
       const title = sessionTitle(row)
       const number = (value) => (failed ? '—' : formatTokens(value))
       const costTitle =
@@ -988,7 +1014,7 @@ window.__ModuleLoader__.load({
               title: row.error
                 ? text('unreadableHint')
                 : row.folder || baseName(row.cwd) || '',
-            }, meta)
+            }, meta, historical ? h(AssumptionBadge) : null)
             : null,
         ),
         h('td', {
@@ -1047,6 +1073,10 @@ window.__ModuleLoader__.load({
       const sortedRows = React.useMemo(
         () => sortRows(filteredRows, sortKey, sortDir, pricing, usdRub),
         [filteredRows, sortKey, sortDir, pricing, usdRub],
+      )
+      const historicalKeys = React.useMemo(
+        () => collectHistoricalKeys(filteredRows),
+        [filteredRows],
       )
       const modelItems = React.useMemo(
         () => modelSummary(rows, pricing, usdRub),
@@ -1274,7 +1304,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dxp-inner' },
             banner,
             data ? h(SourceInfo, { pricing, rate, timeZone }) : null,
-            data ? h(TariffDetails, { pricing, timeZone }) : null,
+            data ? h(TariffDetails, { pricing, timeZone, historicalKeys }) : null,
             cards,
             data && rows.length ? h(ModelSummary, { items: modelItems }) : null,
             missingNotice,
@@ -1376,6 +1406,7 @@ window.__ModuleLoader__.load({
       '.dxp-date{display:block;white-space:nowrap}',
       '.dxp-date-time{display:block;font-size:11px;color:var(--dsw-alias-label-secondary)}',
       '.dxp-cost{font-weight:500}',
+      '.dxp-badge{display:inline-block;margin-left:6px;padding:0 5px;border:1px solid var(--dsw-alias-border-l2);border-radius:4px;color:var(--dsw-alias-state-warn-primary);font-size:10px;line-height:16px;vertical-align:1px;white-space:nowrap}',
       '.dxp-notice{padding:26px 16px;text-align:center;color:var(--dsw-alias-label-secondary)}',
       '.dxp-notice-inline{padding:10px 12px;margin-bottom:14px;text-align:left;font-size:12px;border:1px dashed var(--dsw-alias-border-l2);border-radius:8px}',
       '.dxp-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;padding:9px 12px;border:1px solid var(--dsw-alias-border-l2);border-radius:8px;color:var(--dsw-alias-state-error-primary);font-size:12px}',
@@ -1461,6 +1492,7 @@ window.__ModuleLoader__.load({
         aggregateRows,
         buildCsv,
         collectMissingModels,
+        collectHistoricalKeys,
         costOfUsage,
         dayKeyInZone,
         filterRows,
@@ -1474,6 +1506,7 @@ window.__ModuleLoader__.load({
         modelSummary,
         peakRuleText,
         rateSummary,
+        rowHasHistorical,
         sessionMeta,
         text,
         titleWithVersion,

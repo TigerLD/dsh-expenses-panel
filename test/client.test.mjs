@@ -436,3 +436,32 @@ test('CSV экранирует запятые, кавычки и перенос�
   assert.ok(csv.includes(',5,2,0,3,1,2,'))
   assert.ok(csv.endsWith('\r\n'))
 })
+
+test('бейдж допущения выбирается только для исторических групп в данных', () => {
+  const historicalRow = {
+    models: {
+      'deepseek-v4-flash@2026-08-16': {
+        peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+        offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+      'deepseek-v4-flash': {
+        peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+        offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+  }
+  const currentRow = {
+    models: {
+      'deepseek-v4-flash': {
+        peak: { input: 1, cacheRead: 0, cacheWrite: 0, output: 0 },
+        offPeak: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
+      },
+    },
+  }
+  assert.equal(helpers.rowHasHistorical(historicalRow), true)
+  assert.equal(helpers.rowHasHistorical(currentRow), false)
+  assert.deepEqual(
+    Array.from(helpers.collectHistoricalKeys([historicalRow, currentRow])),
+    ['deepseek-v4-flash@2026-08-16'],
+  )
+})
