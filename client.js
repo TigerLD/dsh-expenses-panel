@@ -624,7 +624,7 @@ window.__ModuleLoader__.load({
     function csvCell(value) {
       const valueString = value === undefined || value === null ? '' : String(value)
       const safe = /^[=+\-@\t\r]/.test(valueString) ? "'" + valueString : valueString
-      if (/[",\r\n]/.test(safe)) {
+      if (/[;"\r\n]/.test(safe)) {
         return '"' + safe.replace(/"/g, '""') + '"'
       }
       return safe
@@ -645,7 +645,7 @@ window.__ModuleLoader__.load({
         'Инструменты',
         'Стоимость (₽, оценка)',
       ]
-      const lines = [headers.map(csvCell).join(',')]
+      const lines = [headers.map(csvCell).join(';')]
       for (const row of rows) {
         const time = (value) => {
           const number = count(value)
@@ -664,11 +664,11 @@ window.__ModuleLoader__.load({
           row ? count(row.output) : 0,
           row ? count(row.requests) : 0,
           row ? count(row.toolCalls) : 0,
-          cost && !cost.missing.length ? cost.rub.toFixed(6) : '',
+          cost && !cost.missing.length ? cost.rub.toFixed(4).replace('.', ',') : '',
         ]
-        lines.push(values.map(csvCell).join(','))
+        lines.push(values.map(csvCell).join(';'))
       }
-      return lines.join('\r\n') + '\r\n'
+      return '\uFEFF' + lines.join('\r\n') + '\r\n'
     }
 
     function buildVisibleCsv(rows, options, pricing, usdRub) {
@@ -1205,7 +1205,7 @@ window.__ModuleLoader__.load({
           pricing,
           usdRub,
         )
-        const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8' })
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' })
         const url = URL.createObjectURL(blob)
         const link = document.createElement('a')
         link.href = url

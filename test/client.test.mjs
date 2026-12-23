@@ -431,9 +431,10 @@ test('CSV экранирует запятые, кавычки и перенос�
     },
   }
   const csv = helpers.buildCsv([row], PRICING, 100)
-  assert.ok(csv.startsWith('Сессия,'))
+  assert.equal(csv.charCodeAt(0), 0xFEFF)
+  assert.ok(csv.slice(1).startsWith('Сессия;'))
   assert.ok(csv.includes('"A, ""B"""'))
-  assert.ok(csv.includes(',5,2,0,3,1,2,'))
+  assert.ok(csv.includes(';5;2;0;3;1;2;0,0005'))
   assert.ok(csv.endsWith('\r\n'))
 })
 
@@ -527,7 +528,7 @@ test('видимый CSV учитывает поиск, период и сорт
     100,
   )
   assert.deepEqual(
-    all.trim().split(/\r?\n/).slice(1).map((line) => line.split(',')[0]),
+    all.trim().split(/\r?\n/).slice(1).map((line) => line.split(';')[0]),
     ['Alpha', 'Beta', 'Gamma'],
   )
   const filtered = helpers.buildVisibleCsv(
@@ -537,7 +538,7 @@ test('видимый CSV учитывает поиск, период и сорт
     100,
   )
   assert.deepEqual(
-    filtered.trim().split(/\r?\n/).slice(1).map((line) => line.split(',')[0]),
+    filtered.trim().split(/\r?\n/).slice(1).map((line) => line.split(';')[0]),
     ['Beta'],
   )
   assert.equal(helpers.text('exportCsvCount', { count: 2 }), 'Скачать CSV (2 строк)')
