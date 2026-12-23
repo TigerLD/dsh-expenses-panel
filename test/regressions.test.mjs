@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
 import { checkHolidaysFreshness, holidaysExpireSoon, shouldRouteV4ProToFlash } from '../session-utils.js'
-import { SESSION_READ_TIMEOUT_MS, TITLE_ERROR_TTL_MS } from '../constants.js'
+import { RATE_TTL_MS, SESSION_READ_TIMEOUT_MS, TITLE_ERROR_TTL_MS } from '../constants.js'
 
 const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
 const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
@@ -1289,4 +1289,49 @@ test('таймаут readTitleSnapshots передаёт AbortSignal в Harness'
     assert.equal(result.response.status, 200)
     assert.equal(signal.aborted, true)
   })
+})
+
+test('rates=1&refresh=1 после обновления курса не отдаёт старый payload', async () => {
+  const originalNow = Date.now
+  let fakeNow = Date.UTC(2026, 11, 20, 2, 0, 0)
+  Date.now = () => fakeNow
+  try {
+    const { state, fetchImpl } = createFetchStub()
+    const held = []
+    let holdFetch = false
+    const gatedFetch = async (url) => {
+      if (!holdFetch) return fetchImpl(url)
+      return new Promise((resolve, reject) => {
+        held.push(() => fetchImpl(url).then(resolve, reject))
+      })
+    }
+    const plugin = createHarness({
+      records: [],
+      readSession: () => ({ session: {}, events: [] }),
+    })
+
+    await withFetch(gatedFetch, async () => {
+      const initial = await plugin.get('/expenses-panel/data?rates=1')
+      assert.equal(initial.payload.rate.usdRub, 83.3603)
+      fakeNow += 31 * 1000
+      await plugin.get('/expenses-panel/data?refresh=1')
+
+      fakeNow += RATE_TTL_MS
+      state.cbr = SAMPLE_CBR.replace('83,3603', '90,0000')
+      holdFetch = true
+      const staleForced = plugin.get('/expenses-panel/data?refresh=1')
+      while (held.length < 1) await new Promise((resolve) => setImmediate(resolve))
+      const staleResult = await staleForced
+      assert.equal(staleResult.payload.rate.usdRub, 83.3603)
+
+      holdFetch = false
+      await Promise.all(held.map((release) => release()))
+      fakeNow += 5 * 1000
+      const combined = await plugin.get('/expenses-panel/data?rates=1&refresh=1')
+      assert.equal(combined.payload.rate.usdRub, 90)
+      assert.equal(combined.payload.throttled, false)
+    })
+  } finally {
+    Date.now = originalNow
+  }
 })
