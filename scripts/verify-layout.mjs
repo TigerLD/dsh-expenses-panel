@@ -258,6 +258,48 @@ try {
     }
   }
 
+  for (const modelWidth of [360, 390]) {
+    const modelPage = await openPage(browser, 'data', 'light', modelWidth)
+    const modelMetrics = await modelPage.evaluate(() => {
+      const wrapper = document.querySelector('.dxp-model-section .dxp-table-scroll')
+      const cards = Array.from(document.querySelectorAll('.dxp-model-section .dxp-model-card'))
+      return {
+        scrollWidth: wrapper ? wrapper.scrollWidth : null,
+        clientWidth: wrapper ? wrapper.clientWidth : null,
+        cards: cards.map((card) => {
+          const cost = card.querySelector('.dxp-model-card-cost')
+          const rect = cost ? cost.getBoundingClientRect() : null
+          return {
+            name: card.querySelector('.dxp-model-card-name')?.textContent || '',
+            cost: cost?.textContent || '',
+            costVisible: Boolean(cost && cost.offsetParent !== null && rect && rect.width > 0 && rect.height > 0),
+            costInViewport: Boolean(rect && rect.left >= 0 && rect.right <= window.innerWidth + 1),
+            facts: Array.from(card.querySelectorAll('.dxp-model-card-fact-label')).map((el) => el.textContent),
+          }
+        }),
+      }
+    })
+    check(
+      modelMetrics.scrollWidth !== null && modelMetrics.scrollWidth <= modelMetrics.clientWidth + 1,
+      `Расходы по моделям: обёртка прокручивается на ${modelWidth}px: ${JSON.stringify(modelMetrics)}`,
+    )
+    check(
+      modelMetrics.cards.length > 0,
+      `Расходы по моделям: мобильные карточки не найдены на ${modelWidth}px`,
+    )
+    check(
+      modelMetrics.cards.every((card) => card.costVisible && card.costInViewport),
+      `Расходы по моделям: стоимость модели не видна без прокрутки на ${modelWidth}px: ${JSON.stringify(modelMetrics.cards)}`,
+    )
+    check(
+      modelMetrics.cards.every((card) =>
+        JSON.stringify(card.facts) === JSON.stringify(['Вход', 'Выход', 'Пик, ₽', 'Непик, ₽']),
+      ),
+      `Расходы по моделям: порядок полей карточки не совпадает с визуальным на ${modelWidth}px: ${JSON.stringify(modelMetrics.cards[0]?.facts)}`,
+    )
+    await modelPage.close()
+  }
+
   const successPage = await openPage(browser, 'data', 'light', 1280)
   check(
     (await successPage.locator('.dxp-source-warning').count()) === 0,
