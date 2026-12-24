@@ -664,11 +664,48 @@ test('CSV не падает на дате вне диапазона и испо�
     models: {},
   }
   const csv = helpers.buildCsv([row], PRICING, 100, 'Europe/Moscow')
-  assert.ok(csv.includes(helpers.formatDay(ts, 'Europe/Moscow') + ', ' + helpers.formatClock(ts, 'Europe/Moscow')))
-  assert.ok(csv.includes('13:00'))
+  assert.ok(csv.includes('16.12.2026 13:00'))
   assert.equal(csv.includes('T10:00:00.000Z'), false)
   const invalid = helpers.buildCsv([{ ...row, createdAt: 1e21, lastActiveAt: 1e21 }], PRICING, 100, 'UTC')
   assert.equal(invalid.includes('1970'), false)
+})
+
+test('CSV выводит даты ДД.ММ.ГГГГ ЧЧ:ММ по поясу сервера, пустые и некорректные — пустой ячейкой', () => {
+  const row = {
+    id: 'csv-date',
+    title: 'CSV date',
+    folder: '',
+    modelNames: ['deepseek-flash'],
+    createdAt: Date.UTC(2026, 11, 23, 8, 9),
+    lastActiveAt: Date.UTC(2026, 11, 23, 8, 9),
+    models: {},
+  }
+  const columnsFor = (value, timeZone = 'Europe/Moscow') =>
+    helpers.buildCsv([value], PRICING, 100, timeZone)
+      .slice(1)
+      .trimEnd()
+      .split('\r\n')[1]
+      .split(';')
+
+  const ordinary = columnsFor(row)
+  assert.equal(ordinary[3], '23.12.2026 11:09')
+  assert.equal(ordinary[4], '23.12.2026 11:09')
+
+  const rolledOver = columnsFor({
+    ...row,
+    createdAt: Date.UTC(2026, 11, 23, 22, 30),
+    lastActiveAt: Date.UTC(2026, 11, 23, 22, 30),
+  })
+  assert.equal(rolledOver[3], '24.12.2026 01:30')
+  assert.equal(rolledOver[4], '24.12.2026 01:30')
+
+  const missing = columnsFor({ ...row, createdAt: undefined, lastActiveAt: null })
+  assert.equal(missing[3], '')
+  assert.equal(missing[4], '')
+
+  const invalid = columnsFor({ ...row, createdAt: 'not-a-date', lastActiveAt: 1e21 })
+  assert.equal(invalid[3], '')
+  assert.equal(invalid[4], '')
 })
 
 test('CSV сохраняет частичную стоимость и явно помечает ошибки', () => {

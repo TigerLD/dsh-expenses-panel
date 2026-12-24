@@ -306,6 +306,19 @@ window.__ModuleLoader__.load({
       }
     }
 
+    function formatCsvDateTime(time, timeZone) {
+      const value = count(time)
+      if (!(value > 0)) return ''
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return ''
+      const day = dayKeyInZone(timeZone, value)
+      const clock = formatClock(value, timeZone)
+      if (!day || !clock) return ''
+      const parts = day.split('-')
+      if (parts.length !== 3) return ''
+      return parts[2] + '.' + parts[1] + '.' + parts[0] + ' ' + clock
+    }
+
     function dayKeyInZone(timeZone, time) {
       const now = time === undefined ? new Date() : new Date(time)
       const key = timeZone || ''
@@ -715,11 +728,7 @@ window.__ModuleLoader__.load({
       const lines = [headers.map(csvCell).join(';')]
       for (const row of rows) {
         const time = (value) => {
-          const number = count(value)
-          if (!(number > 0)) return ''
-          const date = new Date(number)
-          if (Number.isNaN(date.getTime())) return ''
-          return formatDay(number, timeZone) + ', ' + formatClock(number, timeZone)
+          return formatCsvDateTime(value, timeZone)
         }
         const failed = Boolean(row && row.error)
         const cost = row && !failed ? costOfUsage(row.models, pricing, usdRub) : null
