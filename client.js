@@ -746,15 +746,7 @@ window.__ModuleLoader__.load({
           failedValue !== null ? failedValue : row ? count(row.output) : 0,
           failedValue !== null ? failedValue : row ? count(row.requests) : 0,
           failedValue !== null ? failedValue : row ? count(row.toolCalls) : 0,
-          cost
-            ? cost.missing && cost.missing.length
-              ? !(cost.rub > 0)
-                ? '—*'
-                : cost.rub.toFixed(4).replace('.', ',') + '*'
-              : cost.rub.toFixed(4).replace('.', ',')
-            : failed
-              ? '—'
-              : '',
+          formatCsvCost(cost),
           failed ? 'ошибка' : skipped > 0 ? 'частично' : 'ok',
           failed ? '—' : (cost && cost.missing && cost.missing.length) || skipped > 0 ? 'да' : 'нет',
           failed ? '—' : skipped,
@@ -778,6 +770,12 @@ window.__ModuleLoader__.load({
         return formatRub(cost.rub) + '*'
       }
       return formatRub(cost.rub)
+    }
+
+    function formatCsvCost(cost) {
+      if (!cost || !Number.isFinite(cost.rub) || !(cost.rub >= 0)) return ''
+      if (cost.missing && cost.missing.length && !(cost.rub > 0)) return ''
+      return cost.rub.toFixed(4).replace('.', ',')
     }
 
     function costWarning(cost) {

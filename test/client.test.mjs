@@ -736,7 +736,7 @@ test('CSV сохраняет частичную стоимость и явно �
     .trim()
     .split('\r\n')[1]
     .split(';')
-  assert.equal(partialColumns[11], '30,0000*')
+  assert.equal(partialColumns[11], '30,0000')
   assert.equal(partialColumns[12], 'ok')
   assert.equal(partialColumns[13], 'да')
 
@@ -748,7 +748,7 @@ test('CSV сохраняет частичную стоимость и явно �
     .split('\r\n')[1]
     .split(';')
   assert.deepEqual(failedColumns.slice(5, 11), ['—', '—', '—', '—', '—', '—'])
-  assert.equal(failedColumns[11], '—')
+  assert.equal(failedColumns[11], '')
   assert.equal(failedColumns[12], 'ошибка')
   assert.equal(failedColumns[13], '—')
 })
@@ -773,8 +773,57 @@ test('нулевой курс даёт предупреждение вместо
     .trim()
     .split('\r\n')[1]
     .split(';')
-  assert.equal(columns[11], '—*')
+  assert.equal(columns[11], '')
   assert.equal(columns[13], 'да')
+})
+
+test('CSV-стоимость содержит только число или пустую ячейку, без звёздочки', () => {
+  const ts = Date.UTC(2026, 11, 20, 10, 0, 0)
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const full = { 'deepseek-flash': { peak: { ...zero, input: 1000000 }, offPeak: zero } }
+  const partial = {
+    'deepseek-flash': { peak: { ...zero, input: 1000000 }, offPeak: zero },
+    'unknown-model': { peak: { ...zero, input: 1 }, offPeak: zero },
+  }
+  const unknown = { 'unknown-model': { peak: { ...zero, input: 1 }, offPeak: zero } }
+  const row = (id, extra = {}) => ({
+    id,
+    title: id,
+    folder: '',
+    modelNames: ['deepseek-flash'],
+    createdAt: ts,
+    lastActiveAt: ts,
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    requests: 0,
+    toolCalls: 0,
+    models: {},
+    ...extra,
+  })
+  const csv = helpers.buildCsv(
+    [
+      row('full', { models: full }),
+      row('partial', { models: partial }),
+      row('unknown', { models: unknown }),
+      row('failed', { models: full, error: 'не удалось прочитать журнал сессии' }),
+      row('zero', { models: { 'deepseek-flash': { peak: zero, offPeak: zero } } }),
+    ],
+    PRICING,
+    100,
+    'UTC',
+  )
+  const lines = csv.slice(1).trimEnd().split('\r\n').slice(1)
+  const columns = lines.map((line) => line.split(';'))
+  const costs = columns.map((values) => values[11])
+  for (const cost of costs) {
+    assert.ok(cost === '' || /^\d+,\d{4}$/.test(cost), `неожиданное значение стоимости: ${cost}`)
+  }
+  assert.deepEqual(costs, ['30,0000', '30,0000', '', '', '0,0000'])
+  assert.equal(columns[1][13], 'да')
+  assert.equal(columns[2][13], 'да')
+  assert.equal(columns[3][13], '—')
 })
 
 test('CSV отмечает пропущенный usage и историческое допущение', () => {
