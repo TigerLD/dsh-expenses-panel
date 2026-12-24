@@ -2,6 +2,13 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [1.1.7] — 2026-12-24
+
+### Исправлено
+
+- В CSV колонка «Стоимость (₽, оценка)» содержит только число с четырьмя знаками после запятой или пустую ячейку: звёздочка убрана, чтобы Excel не читал значение как текст и `СУММ` не пропускала его. Признак неполноты остаётся в колонке «Неполная стоимость»; экранное отображение со звёздочкой не изменилось.
+- У сессии без заголовка перед сокращением ID до первых 8 символов убирается префикс `session-`. Разные `session-…` больше не получают одинаковое название «session-» в таблице, поиске и CSV; ID без префикса обрабатываются как раньше.
+
 ## [1.1.6] — 2026-12-24
 
 ### Исправлено
@@ -193,7 +200,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.6...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.7...HEAD
+[1.1.7]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.7
 [1.1.6]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.6
 [1.1.5]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.5
 [1.1.4]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.4

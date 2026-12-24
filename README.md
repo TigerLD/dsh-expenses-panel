@@ -78,7 +78,7 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 Вместо `desktop` укажите имя своего профиля. Для фиксированной версии добавьте тег:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.6"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.7"
 ```
 
 Если HTTPS-доступ недоступен, можно использовать SSH-форму:
@@ -94,7 +94,7 @@ dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-
 Чтобы обновить уже установленный плагин до нужного релиза, выполните в том же профиле:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.6"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.7"
 ```
 
 `dsh plugin … add` обновляет ссылку на пакет в профиле. Для установки последней версии из ветки `main` используйте ссылку без тега:
@@ -103,7 +103,7 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.6"
 dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 ```
 
-Замените `desktop` на имя своего профиля, если оно другое. После обновления перезапустите DeepSeek Harness, если версия в заголовке панели не изменилась (при включённом HMR обновление может примениться без перезапуска). Проверить версию можно в заголовке `Расходы (1.1.6)`; после запуска нажмите «Обновить», чтобы перечитать журналы.
+Замените `desktop` на имя своего профиля, если оно другое. После обновления перезапустите DeepSeek Harness, если версия в заголовке панели не изменилась (при включённом HMR обновление может примениться без перезапуска). Проверить версию можно в заголовке `Расходы (1.1.7)`; после запуска нажмите «Обновить», чтобы перечитать журналы.
 
 ## Установка из локальной папки
 
