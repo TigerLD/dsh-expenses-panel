@@ -971,6 +971,54 @@ test('фильтр применяет период и поиск как пере
   )
 })
 
+test('сессии без заголовка различаются по ID после удаления префикса session-', () => {
+  const first = {
+    id: 'session-aaaa1111-rest',
+    title: '',
+    folder: '',
+    modelNames: [],
+    createdAt: 1,
+    lastActiveAt: 1,
+    models: {},
+  }
+  const second = {
+    id: 'session-bbbb2222-rest',
+    title: '',
+    folder: '',
+    modelNames: [],
+    createdAt: 1,
+    lastActiveAt: 1,
+    models: {},
+  }
+  const titleColumn = (row) =>
+    helpers.buildCsv([row], PRICING, 100, 'UTC')
+      .slice(1)
+      .trimEnd()
+      .split('\r\n')[1]
+      .split(';')[0]
+  assert.equal(titleColumn(first), 'aaaa1111')
+  assert.equal(titleColumn(second), 'bbbb2222')
+  assert.notEqual(titleColumn(first), titleColumn(second))
+
+  assert.equal(titleColumn({ id: 'plain-1234xyz' }), 'plain-12')
+  assert.equal(
+    titleColumn({ id: 'session-aaaa1111', title: '  Мой заголовок  ' }),
+    'Мой заголовок',
+  )
+
+  assert.deepEqual(
+    helpers.filterRows([first, second], { query: 'aaaa1111', period: 'all', now: 2, timeZone: 'UTC' }).map((row) => row.id),
+    [first.id],
+  )
+  assert.deepEqual(
+    helpers.filterRows([first, second], { query: 'bbbb2222', period: 'all', now: 2, timeZone: 'UTC' }).map((row) => row.id),
+    [second.id],
+  )
+  const csv = helpers.buildCsv([first, second], PRICING, 100, 'UTC')
+  assert.ok(csv.includes('\r\naaaa1111;'))
+  assert.ok(csv.includes('\r\nbbbb2222;'))
+})
+
 test('сводка по уже отфильтрованным строкам совпадает с modelSummaryForPeriod', () => {
   const now = Date.UTC(2026, 11, 23, 12, 0, 0)
   const day = 24 * 60 * 60 * 1000

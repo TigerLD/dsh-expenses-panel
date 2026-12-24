@@ -365,7 +365,10 @@ window.__ModuleLoader__.load({
 
     function sessionTitle(row) {
       if (row && typeof row.title === 'string' && row.title.trim()) return row.title.trim()
-      if (row && typeof row.id === 'string' && row.id) return row.id.slice(0, 8)
+      if (row && typeof row.id === 'string' && row.id) {
+        const id = row.id.startsWith('session-') ? row.id.slice(8) : row.id
+        return id.slice(0, 8) || '—'
+      }
       return '—'
     }
 
