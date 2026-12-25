@@ -71,6 +71,22 @@ test('все файлы, импортируемые из упакованных 
   }
 })
 
+test('относительные ссылки README указывают на файлы внутри npm-пакета', () => {
+  const files = packedFiles()
+  const readme = readFileSync(join(root, 'README.md'), 'utf8')
+  const pattern = /!?\[[^\]]*\]\(([^)]+)\)/g
+  let match
+  while ((match = pattern.exec(readme))) {
+    const target = match[1].trim()
+    if (/^(?:https?:|#|mailto:)/.test(target)) continue
+    const local = target.split('#')[0].replace(/^\.\//, '')
+    assert.ok(
+      files.has(local),
+      'README ссылается на ' + local + ', которого нет в npm-пакете',
+    )
+  }
+})
+
 test('index.js из распакованного npm-пакета загружается', async () => {
   const work = mkdtempSync(join(tmpdir(), 'expenses-panel-pack-'))
   const extract = join(work, 'extract')
