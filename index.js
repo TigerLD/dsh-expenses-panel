@@ -405,8 +405,20 @@ export function apply(ctx) {
       const title = titles.get(id) || null
       const live = record.live === true
       const cached = cache.get(id)
+      const cacheFailedRead = () => {
+        const row = blankRow(header, SESSION_READ_ERROR_MESSAGE)
+        cache.set(id, {
+          row,
+          live,
+          title,
+          titleAt: cached ? cached.titleAt : now,
+          titleErrorAt: cached ? cached.titleErrorAt : titleFetchFailed ? now : 0,
+          checkedAt: now,
+        })
+        return Object.assign({}, row, { title })
+      }
 
-      if (!force && cached && !live && !cached.live) {
+      if (!force && cached && !cached.row.error && !live && !cached.live) {
         // SessionRecord не содержит updatedAt/mtime/size/числа событий,
         // поэтому недавнюю законченную сессию перечитываем раз в 5 минут.
         const lastActive =
@@ -427,9 +439,7 @@ export function apply(ctx) {
         const snapshot = await readSessionLimited(id)
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
-          return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), {
-            title: titles.get(id) || null,
-          })
+          return cacheFailedRead()
         }
         const session = snapshot.session && typeof snapshot.session === 'object' ? snapshot.session : header
         const inherited =
@@ -450,7 +460,7 @@ export function apply(ctx) {
       } catch (error) {
         const message = errorText(error)
         ctx.logger?.warn?.('expenses-panel: не удалось прочитать сессию %s: %s', id, message)
-        return Object.assign(blankRow(header, SESSION_READ_ERROR_MESSAGE), { title })
+        return cacheFailedRead()
       }
     })
 

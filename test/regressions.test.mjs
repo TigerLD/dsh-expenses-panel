@@ -649,6 +649,55 @@ test('нечитаемая сессия не искажает итоги', async
   })
 })
 
+test('ошибка refresh=1 не возвращает старый кеш на следующем обычном GET', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let fail = false
+  const plugin = createHarness({
+    records: [{ header: { id: 'cached', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: (id) => {
+      if (fail) throw new Error('журнал временно недоступен')
+      return {
+        session: { id, createdAt: ts },
+        events: [
+          {
+            type: 'assistant/message',
+            time: ts,
+            data: {
+              message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+              usage: { inputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+            },
+          },
+        ],
+      }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(first.payload.sessions[0].error, null)
+    assert.equal(first.payload.sessions[0].input, 100)
+
+    fail = true
+    const forced = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(forced.payload.sessions[0].error, 'не удалось прочитать журнал сессии')
+    assert.equal(forced.payload.sessions[0].input, 0)
+
+    const afterFailure = await plugin.get('/expenses-panel/data')
+    assert.equal(
+      afterFailure.payload.sessions[0].error,
+      'не удалось прочитать журнал сессии',
+      'ошибка refresh не должна сменяться старым успешным кешем',
+    )
+    assert.equal(afterFailure.payload.sessions[0].input, 0)
+
+    fail = false
+    const recovered = await plugin.get('/expenses-panel/data')
+    assert.equal(recovered.payload.sessions[0].error, null)
+    assert.equal(recovered.payload.sessions[0].input, 100)
+  })
+})
+
 test('некорректный ответ readSession помечает строку ошибкой чтения', async () => {
   const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
   const { fetchImpl } = createFetchStub()
