@@ -2,6 +2,15 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [1.1.8] — 2026-12-25
+
+### Исправлено
+
+- Ошибка чтения журнала при ручном `refresh=1` больше не сменяется старым успешным кешем на следующем обычном GET: запись ошибки сохраняется до успешного перечитывания.
+- Пока фоновый запрос курса/тарифов не завершён, follow-up-запросы переиспользуют последний результат вместо повторного полного обхода сессий; после завершения обновления отчёт собирается заново.
+- `usage`, значение которого не является объектом (строка, число, массив), теперь считается пропущенным и увеличивает `skippedUsage`.
+- Скриншот README подключается по абсолютному URL, а инструкции проверки явно отмечены как относящиеся к клону репозитория и не входящие в npm-пакет.
+
 ## [1.1.7] — 2026-12-24
 
 ### Исправлено
@@ -200,7 +209,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.7...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.8...HEAD
+[1.1.8]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.8
 [1.1.7]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.7
 [1.1.6]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.6
 [1.1.5]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.5
