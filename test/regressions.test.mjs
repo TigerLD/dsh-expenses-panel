@@ -481,6 +481,47 @@ test('отсутствующие поля usage не увеличивают skip
   })
 })
 
+test('usage не-объект считается пропущенным, а не нулевым', async () => {
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const message = (usage) => ({
+    type: 'assistant/message',
+    time: ts,
+    data: {
+      message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+      usage,
+    },
+  })
+  const plugin = createHarness({
+    records: [{ header: { id: 'malformed-usage', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => ({
+      session: { id: 'malformed-usage', createdAt: ts },
+      events: [
+        message('bad'),
+        message([]),
+        {
+          type: 'assistant/attempt',
+          time: ts,
+          data: {
+            turn: 1,
+            step: 1,
+            stream: [{ type: 'chunk', time: ts, chunk: { type: 'usage', usage: 42 } }],
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const row = payload.sessions.find((item) => item.id === 'malformed-usage')
+    assert.equal(row.requests, 3)
+    assert.equal(row.skippedUsage, 3)
+    assert.equal(payload.skippedUsage, 3)
+    assert.equal(row.input, 0)
+  })
+})
+
 test('границы пиковых окон: полуинтервалы [01:00,04:00) и [06:00,10:00)', async () => {
   const date = [2026, 8, 16] // среда, после 10.09.2026
   const cases = [

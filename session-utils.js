@@ -337,6 +337,9 @@ async function mapLimit(items, limit, worker) {
 }
 
 function measureUsage(usage) {
+  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) {
+    return { skipped: 1, tokens: emptyTokens() }
+  }
   let skipped = 0
   function read(name) {
     const value = usage[name]
