@@ -848,6 +848,56 @@ test('фоновое обновление курса выставляет ratesR
   })
 })
 
+test('пока фоновый курс не загружен, follow-up GET не запускает полный collect', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 16, 12, 0, 0))
+  const base = createFetchStub()
+  let holdRate = false
+  let releaseRate
+  const rateGate = new Promise((resolve) => {
+    releaseRate = resolve
+  })
+  async function fetchImpl(url) {
+    if (holdRate && url === RATE_URL) await rateGate
+    return base.fetchImpl(url)
+  }
+  const ts = Date.UTC(2026, 11, 8, 2, 0, 0)
+  let listCalls = 0
+  let readCalls = 0
+  const plugin = createHarness({
+    listSessions: () => {
+      listCalls += 1
+      return [{ header: { id: 'bg-loop', createdAt: ts, cwd: '/work/app' }, live: false }]
+    },
+    readSession: () => {
+      readCalls += 1
+      return { session: { id: 'bg-loop', createdAt: ts }, events: [] }
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    await plugin.get('/expenses-panel/data?rates=1')
+    t.mock.timers.tick(60 * 60 * 1000 + 1000)
+    holdRate = true
+    const background = await plugin.get('/expenses-panel/data')
+    assert.equal(background.payload.ratesRefreshing, true)
+    assert.equal(listCalls, 2, 'запрос, запустивший фоновый курс, собирает отчёт как обычно')
+    assert.equal(readCalls, 1)
+
+    const followUp = await plugin.get('/expenses-panel/data')
+    assert.equal(followUp.payload.ratesRefreshing, true)
+    assert.equal(listCalls, 2, 'follow-up не должен запускать новый обход сессий')
+    assert.equal(readCalls, 1, 'follow-up не должен перечитывать журналы')
+
+    releaseRate()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const updated = await plugin.get('/expenses-panel/data')
+    assert.equal(updated.payload.ratesRefreshing, false)
+    assert.equal(listCalls, 3, 'после фонового обновления обычный GET собирает свежий отчёт')
+    assert.ok(updated.payload.rate.fetchedAt > background.payload.rate.fetchedAt)
+  })
+})
+
 test('исторический тариф применяется только к прямым провайдерам DeepSeek', async () => {
   const ts = Date.UTC(2026, 8, 1, 5, 0, 0)
   const { fetchImpl } = createFetchStub()

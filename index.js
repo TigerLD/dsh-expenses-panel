@@ -136,6 +136,7 @@ export function apply(ctx) {
   }
   let pricingPromise = null
   let ratePromise = null
+  let backgroundRates = null
 
   function pricingFresh() {
     return pricingState.fetchedAt > 0 && Date.now() - pricingState.fetchedAt < PRICING_TTL_MS
@@ -221,6 +222,16 @@ export function apply(ctx) {
 
   async function ensureRates(force) {
     await Promise.all([loadPricing(force), loadRate(force)])
+  }
+
+  function startBackgroundRates() {
+    if (backgroundRates) return
+    const run = ensureRates(false)
+      .catch(() => {})
+      .finally(() => {
+        if (backgroundRates === run) backgroundRates = null
+      })
+    backgroundRates = run
   }
 
   function ratesNeedRefresh() {
@@ -557,6 +568,7 @@ export function apply(ctx) {
       let ratesRefreshing = false
       let ratesThrottled = false
       let forcedRatesThisRequest = false
+      let backgroundRatesWasRunning = false
       try {
         const now = Date.now()
         const canForceRates = refreshRates && now - lastForcedRatesAt >= FORCED_RATES_MIN_INTERVAL_MS
@@ -570,7 +582,8 @@ export function apply(ctx) {
           // Первый и последующие запросы не ждут сеть: отдаём встроенные или
           // последние значения, а тарифы/курс обновляем в фоне.
           ratesRefreshing = true
-          void ensureRates(false).catch(() => {})
+          backgroundRatesWasRunning = backgroundRates !== null
+          if (!backgroundRatesWasRunning) startBackgroundRates()
         }
         const refreshNow = Date.now()
         const refreshThrottled =
@@ -579,7 +592,17 @@ export function apply(ctx) {
           !forcedRatesThisRequest &&
           refreshNow - lastForcedAt < FORCED_REFRESH_MIN_INTERVAL_MS &&
           lastResult !== null
-        const payload = await requestCollection(refresh, forcedRatesThisRequest)
+        const reuseWhileRatesPending =
+          ratesRefreshing &&
+          backgroundRatesWasRunning &&
+          !refresh &&
+          !forcedRatesThisRequest &&
+          !shared &&
+          !forcedShared &&
+          lastResult !== null
+        const payload = reuseWhileRatesPending
+          ? lastResult
+          : await requestCollection(refresh, forcedRatesThisRequest)
         const retryCandidates = []
         if (refreshThrottled) {
           retryCandidates.push(FORCED_REFRESH_MIN_INTERVAL_MS - (refreshNow - lastForcedAt))
