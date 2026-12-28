@@ -178,6 +178,13 @@ test('корректное расписание в другом порядке �
   assert.deepEqual(parsedSimple.peakWindowsUtc.sort((a, b) => a[0] - b[0]), [[60, 240], [360, 600]])
 })
 
+test('постороннее 9:00–17:00 после фразы о пиковых часах не меняет окна', () => {
+  const text = fixture + '\n\nЧасы поддержки: 9:00–17:00 по местному времени.\n'
+  const parsed = parsePricingMarkdown(text)
+  assert.deepEqual(parsed.peakWindowsUtc, [[60, 240], [360, 600]])
+  assert.equal(parsed.peakWindowsConfirmed, true)
+})
+
 test('цены не склеивают лишние цифры и не теряют знак', () => {
   const commaThousands = ROWS.map((row) => [
     row[0],
