@@ -1466,6 +1466,102 @@ test('зависший readSession не запускается повторно 
   })
 })
 
+test('refresh=1 после таймаута readSession запускает новое чтение, старый результат не затирает новый', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 20, 2, 0, 0))
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  let releaseFirst
+  const snapshot = (input) => ({
+    session: { id: 'retry-read', createdAt: ts },
+    events: [
+      {
+        type: 'assistant/message',
+        time: ts,
+        data: {
+          message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+          usage: { inputTokens: input, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+        },
+      },
+    ],
+  })
+  const plugin = createHarness({
+    records: [{ header: { id: 'retry-read', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      if (reads === 1) {
+        return new Promise((resolve) => {
+          releaseFirst = () => resolve(snapshot(99))
+        })
+      }
+      return snapshot(7)
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = plugin.get('/expenses-panel/data?rates=1')
+    while (reads < 1) await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+    const timedOut = await first
+    assert.equal(timedOut.payload.sessions[0].error, 'не удалось прочитать журнал сессии')
+
+    const normal = await plugin.get('/expenses-panel/data')
+    assert.equal(reads, 1, 'обычный запрос не должен запускать второе чтение после таймаута')
+    assert.equal(normal.payload.sessions[0].error, 'не удалось прочитать журнал сессии')
+
+    const forced = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(reads, 2, 'force=true должен запустить одно новое чтение')
+    assert.equal(forced.payload.sessions[0].error, null)
+    assert.equal(forced.payload.sessions[0].input, 7)
+
+    releaseFirst()
+    await new Promise((resolve) => setImmediate(resolve))
+    const afterLateResult = await plugin.get('/expenses-panel/data')
+    assert.equal(afterLateResult.payload.sessions[0].input, 7, 'старый результат не должен затирать новый')
+    assert.equal(afterLateResult.payload.sessions[0].error, null)
+    assert.equal(reads, 2)
+  })
+})
+
+test('после таймаута одновременно допускаются не более двух незавершённых readSession', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  t.mock.timers.setTime(Date.UTC(2026, 11, 20, 2, 0, 0))
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records: [{ header: { id: 'two-pending', createdAt: ts, cwd: '/work/app' }, live: false }],
+    readSession: () => {
+      reads += 1
+      return new Promise(() => {})
+    },
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const first = plugin.get('/expenses-panel/data?rates=1')
+    while (reads < 1) await new Promise((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+    await first
+
+    let forcedSettled = false
+    const forced = plugin.get('/expenses-panel/data?refresh=1')
+    forced.then(() => {
+      forcedSettled = true
+    })
+    while (reads < 2 && !forcedSettled) await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(reads, 2, 'первый force после таймаута должен запустить второе чтение')
+    assert.equal(forcedSettled, false, 'новое чтение должно оставаться незавершённым до таймаута')
+    t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+    const secondTimedOut = await forced
+    assert.equal(secondTimedOut.payload.sessions[0].error, 'не удалось прочитать журнал сессии')
+
+    const thirdAttempt = await plugin.get('/expenses-panel/data?refresh=1')
+    assert.equal(thirdAttempt.payload.sessions[0].error, 'не удалось прочитать журнал сессии')
+    assert.equal(reads, 2, 'третье незавершённое чтение запускать нельзя')
+  })
+})
+
 test('таймаут listSessions передаёт AbortSignal в Harness', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { fetchImpl } = createFetchStub()

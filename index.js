@@ -109,7 +109,7 @@ export function apply(ctx) {
   checkHolidaysFreshness(ctx.logger)
   /** id -> { row, live }: законченный журнал читается один раз. */
   const cache = new Map()
-  /** id -> незавершённый readSession(); второй раз тот же журнал не запускаем. */
+  /** id -> { current, previous }: последнее чтение и вытесненное после таймаута. */
   const pendingSessionReads = new Map()
   let cacheDay = null
   let cacheRule = null
@@ -309,30 +309,39 @@ export function apply(ctx) {
     return { titles, failed }
   }
 
-  function readSessionLimited(id) {
-    let state = pendingSessionReads.get(id)
-    if (!state) {
-      const pending = Promise.resolve().then(() => ctx.sessionQuery.readSession(id))
-      state = { pending, timedOut: false }
-      pending.then(
-        () => {
-          if (pendingSessionReads.get(id) === state) pendingSessionReads.delete(id)
-        },
-        () => {
-          if (pendingSessionReads.get(id) === state) pendingSessionReads.delete(id)
-        },
-      )
-      pendingSessionReads.set(id, state)
-    }
-    if (state.timedOut) {
-      return Promise.reject(new Error('readSession: превышено время ожидания'))
-    }
-    return withTimeout(() => state.pending, SESSION_READ_TIMEOUT_MS, 'readSession').catch((error) => {
+  function readSessionLimited(id, force = false) {
+    const timeoutError = () => new Error('readSession: превышено время ожидания')
+    const wait = (state) => withTimeout(() => state.pending, SESSION_READ_TIMEOUT_MS, 'readSession').catch((error) => {
       if (error && typeof error.message === 'string' && error.message.includes('превышено время ожидания')) {
         state.timedOut = true
       }
       throw error
     })
+
+    let slot = pendingSessionReads.get(id)
+    if (slot && slot.current && !slot.current.timedOut) return wait(slot.current)
+    if (slot && slot.current && slot.current.timedOut) {
+      if (!force || slot.previous) return Promise.reject(timeoutError())
+      slot.previous = slot.current
+      slot.current = null
+    }
+    if (!slot) {
+      slot = { current: null, previous: null }
+      pendingSessionReads.set(id, slot)
+    }
+
+    const pending = Promise.resolve().then(() => ctx.sessionQuery.readSession(id))
+    const state = { pending, timedOut: false }
+    const settle = () => {
+      const currentSlot = pendingSessionReads.get(id)
+      if (!currentSlot) return
+      if (currentSlot.current === state) currentSlot.current = null
+      if (currentSlot.previous === state) currentSlot.previous = null
+      if (!currentSlot.current && !currentSlot.previous) pendingSessionReads.delete(id)
+    }
+    pending.then(settle, settle)
+    slot.current = state
+    return wait(state)
   }
 
   async function collect(force) {
@@ -447,7 +456,7 @@ export function apply(ctx) {
       }
 
       try {
-        const snapshot = await readSessionLimited(id)
+        const snapshot = await readSessionLimited(id, force)
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
           return cacheFailedRead()
