@@ -87,6 +87,14 @@ test('относительные ссылки README указывают на ф�
   }
 })
 
+test('engines.dsh разрешает линии DSH 0.3.0-rc.2 и 0.4.0-rc.1', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+  const range = manifest.engines && manifest.engines.dsh
+  assert.equal(typeof range, 'string')
+  assert.ok(range.includes('^0.3.0-rc.2'), 'должна сохраняться поддержка линии 0.3.x')
+  assert.ok(range.includes('^0.4.0-rc.1'), 'должна быть разрешена текущая линия 0.4.0-rc.1')
+})
+
 test('index.js из распакованного npm-пакета загружается', async () => {
   const work = mkdtempSync(join(tmpdir(), 'expenses-panel-pack-'))
   const extract = join(work, 'extract')

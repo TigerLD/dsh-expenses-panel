@@ -2,6 +2,13 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [1.1.9] — 2026-12-28
+
+### Изменено
+
+- `engines.dsh` расширен с `^0.3.0-rc.2` до `^0.3.0-rc.2 || ^0.4.0-rc.1`: DeepSeek Harness `0.4.0-rc.1` больше не отклоняет плагин как несовместимый, поддержка линии `0.3.x` сохранена. Контракты `sessionQuery`, `webServer`, событий сессий, клиентских слотов и локализации сверены с установленной версией `0.4.0-rc.1`.
+- В README добавлен раздел «Совместимость» с поддерживаемыми версиями Harness.
+
 ## [1.1.8] — 2026-12-25
 
 ### Исправлено
@@ -209,7 +216,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.8...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.9...HEAD
+[1.1.9]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.9
 [1.1.8]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.8
 [1.1.7]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.7
 [1.1.6]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.6

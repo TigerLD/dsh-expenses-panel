@@ -78,7 +78,7 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 Вместо `desktop` укажите имя своего профиля. Для фиксированной версии добавьте тег:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.8"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.9"
 ```
 
 Если HTTPS-доступ недоступен, можно использовать SSH-форму:
@@ -94,7 +94,7 @@ dsh plugin --profile desktop add "git+ssh://git@github.com/TigerLD/dsh-expenses-
 Чтобы обновить уже установленный плагин до нужного релиза, выполните в том же профиле:
 
 ```powershell
-dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.8"
+dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.9"
 ```
 
 `dsh plugin … add` обновляет ссылку на пакет в профиле. Для установки последней версии из ветки `main` используйте ссылку без тега:
@@ -103,11 +103,15 @@ dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel#v1.1.8"
 dsh plugin --profile desktop add "github:TigerLD/dsh-expenses-panel"
 ```
 
-Замените `desktop` на имя своего профиля, если оно другое. После обновления перезапустите DeepSeek Harness, если версия в заголовке панели не изменилась (при включённом HMR обновление может примениться без перезапуска). Проверить версию можно в заголовке `Расходы (1.1.8)`; после запуска нажмите «Обновить», чтобы перечитать журналы.
+Замените `desktop` на имя своего профиля, если оно другое. После обновления перезапустите DeepSeek Harness, если версия в заголовке панели не изменилась (при включённом HMR обновление может примениться без перезапуска). Проверить версию можно в заголовке `Расходы (1.1.9)`; после запуска нажмите «Обновить», чтобы перечитать журналы.
 
 ## Установка из локальной папки
 
 Локальную копию можно установить через **Plugins → Add plugin**, указав папку с `package.json`. После включения раздел появляется в левой панели.
+
+## Совместимость
+
+Плагин объявляет поддержку DeepSeek Harness `0.3.0-rc.2` и новее в линии `0.3.x`, а также `0.4.0-rc.1` и новее в линии `0.4.x` (`engines.dsh: ^0.3.0-rc.2 || ^0.4.0-rc.1`). Совместимость с `0.4.0-rc.1` проверена по API `sessionQuery`, `webServer`, схеме событий сессий, слотам и локализации клиента. Нужен Node.js `>= 20`.
 
 ## Проверка
 
