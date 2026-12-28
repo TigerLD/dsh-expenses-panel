@@ -154,16 +154,24 @@ function tariffHistoryFor(time) {
   return found
 }
 
+/**
+ * Синхронно с modelFamily в client.js; общая таблица test/model-match-cases.json.
+ * Нечёткое семейство определяется только для имён deepseek…, а flash/pro —
+ * отдельный сегмент имени, не подстрока.
+ */
+function modelFamily(value) {
+  const name = String(value || '').trim().toLowerCase()
+  if (!name.startsWith('deepseek')) return null
+  if (/(^|[-_.])flash($|[-_.0-9])/.test(name)) return 'flash'
+  if (/(^|[-_.])pro($|[-_.0-9])/.test(name)) return 'pro'
+  return null
+}
+
 function historicalModelMatch(model, models) {
   if (Object.prototype.hasOwnProperty.call(models, model)) return model
-  const names = Object.keys(models)
-  if (/(^|[-_.])flash($|[-_.0-9])/.test(model)) {
-    return names.find((name) => /(^|[-_.])flash($|[-_.0-9])/.test(name)) || null
-  }
-  if (/(^|[-_.])pro($|[-_.0-9])/.test(model)) {
-    return names.find((name) => /(^|[-_.])pro($|[-_.0-9])/.test(name)) || null
-  }
-  return null
+  const family = modelFamily(model)
+  if (!family) return null
+  return Object.keys(models).find((name) => modelFamily(name) === family) || null
 }
 
 function historicalTariffKey(model, effectiveFromUtc) {

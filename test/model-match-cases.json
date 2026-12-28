@@ -1,0 +1,8 @@
+[
+  { "model": "deepseek-v4-pro-0813", "tier": "pro" },
+  { "model": "deepseek-aaa-flash-bbb", "tier": "flash" },
+  { "model": "deepseek-v4-unknown", "tier": null },
+  { "model": "deepseek-flash-pro", "tier": "flash" },
+  { "model": "my-flash", "tier": null },
+  { "model": "qwen-pro", "tier": null }
+]

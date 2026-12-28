@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { historicalModelMatch } from '../session-utils.js'
 
 let captured = null
 
@@ -43,6 +44,9 @@ assert.ok(helpers, 'клиент должен экспортировать __tes
 const packageVersion = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
 ).version
+const modelMatchCases = JSON.parse(
+  readFileSync(new URL('./model-match-cases.json', import.meta.url), 'utf8'),
+)
 
 const PRICING = {
   models: {
@@ -162,6 +166,31 @@ test('сопоставление моделей и расчёт стоимост
   const historicalCost = helpers.costOfUsage(historicalUsage, PRICING, 100)
   assert.equal(historicalCost.rub, 0)
   assert.deepEqual(historicalCost.missing, ['до введения пик/непик'])
+})
+
+test('общая таблица flash/pro одинаково применяется в historicalModelMatch и findModelPricing', () => {
+  const historyModels = { 'deepseek-v4-flash': {}, 'deepseek-v4-pro': {} }
+  for (const { model, tier } of modelMatchCases) {
+    const expectedClient = tier === 'flash'
+      ? PRICING.models['deepseek-flash']
+      : tier === 'pro' ? PRICING.models['deepseek-v4-pro'] : null
+    const expectedHistorical = tier === 'flash'
+      ? 'deepseek-v4-flash'
+      : tier === 'pro' ? 'deepseek-v4-pro' : null
+    assert.equal(helpers.findModelPricing(model, PRICING.models), expectedClient, 'client: ' + model)
+    assert.equal(historicalModelMatch(model, historyModels), expectedHistorical, 'server: ' + model)
+  }
+})
+
+test('findModelPricing выбирает ключ тарифа по сегменту flash/pro, а не по подстроке', () => {
+  const models = {
+    'deepseek-flashlight': { ...PRICING.models['deepseek-flash'] },
+    'deepseek-professional': { ...PRICING.models['deepseek-v4-pro'] },
+    'deepseek-flash': PRICING.models['deepseek-flash'],
+    'deepseek-v4-pro': PRICING.models['deepseek-v4-pro'],
+  }
+  assert.equal(helpers.findModelPricing('deepseek-v4-flash-1214', models), models['deepseek-flash'])
+  assert.equal(helpers.findModelPricing('deepseek-v4-pro-0813', models), models['deepseek-v4-pro'])
 })
 
 test('стоимость считается по тарифу периода и модели', () => {

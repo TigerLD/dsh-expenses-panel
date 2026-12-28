@@ -448,6 +448,19 @@ window.__ModuleLoader__.load({
       return total
     }
 
+    /**
+     * Синхронно с modelFamily в session-utils.js; общая таблица
+     * test/model-match-cases.json. Нечёткое семейство — только deepseek…,
+     * flash/pro — отдельный сегмент имени.
+     */
+    function modelFamily(value) {
+      const name = String(value || '').trim().toLowerCase()
+      if (!name.startsWith('deepseek')) return null
+      if (/(^|[-_.])flash($|[-_.0-9])/.test(name)) return 'flash'
+      if (/(^|[-_.])pro($|[-_.0-9])/.test(name)) return 'pro'
+      return null
+    }
+
     function findModelPricing(modelName, models) {
       if (!models) return null
       const raw = String(modelName || '').trim().toLowerCase()
@@ -461,15 +474,10 @@ window.__ModuleLoader__.load({
       const short = raw.indexOf('/') >= 0 ? raw.slice(raw.lastIndexOf('/') + 1) : raw
       if (hasOwn(short)) return models[short]
       const keys = Object.keys(models).filter((item) => item.indexOf('@') < 0)
-      if (short.indexOf('deepseek') === 0) {
-        if (/(^|[-_.])flash($|[-_.0-9])/.test(short)) {
-          const key = keys.find((item) => item.indexOf('flash') >= 0)
-          if (key && hasOwn(key)) return models[key]
-        }
-        if (/(^|[-_.])pro($|[-_.0-9])/.test(short)) {
-          const key = keys.find((item) => item.indexOf('pro') >= 0)
-          if (key && hasOwn(key)) return models[key]
-        }
+      const family = modelFamily(short)
+      if (family) {
+        const key = keys.find((item) => modelFamily(item) === family)
+        if (key && hasOwn(key)) return models[key]
       }
       return null
     }
