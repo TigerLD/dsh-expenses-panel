@@ -111,7 +111,6 @@ test('index.js из распакованного npm-пакета загружа
     assert.ok(existsSync(indexPath), 'в распакованном пакете нет index.js')
     const mod = await import(pathToFileURL(indexPath).href)
     assert.equal(typeof mod.apply, 'function')
-    assert.equal(typeof mod.parsePricingMarkdown, 'function')
   } finally {
     rmSync(work, { recursive: true, force: true })
   }

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 
 import { parseCbrXml, parsePricingMarkdown } from '../parsers.js'
+import { PRICING_URL, RATE_URL } from '../constants.js'
+import * as indexModule from '../index.js'
 
 const fixture = readFileSync(new URL('./fixtures/pricing.md', import.meta.url), 'utf8')
 
@@ -217,4 +219,18 @@ test('курс ЦБ с Nominal ≠ 1 и запятой в Value', () => {
   const parsed = parseCbrXml(xml)
   assert.equal(parsed.usdRub, 83.3603)
   assert.equal(parsed.date, '16.12.2026')
+})
+
+test('URL источников объявлены только в constants.js, а парсеры не реэкспортируются из index.js', () => {
+  const parsersSource = readFileSync(new URL('../parsers.js', import.meta.url), 'utf8')
+  assert.match(
+    parsersSource,
+    /import\s*\{[^}]*\bPRICING_URL\b[^}]*\bRATE_URL\b[^}]*\}\s*from\s*'\.\/constants\.js'/,
+  )
+  assert.doesNotMatch(parsersSource, /\b(?:const|let|var)\s+(?:PRICING_URL|RATE_URL)\b/)
+  assert.doesNotMatch(parsersSource, /export\s*\{[^}]*\b(?:PRICING_URL|RATE_URL)\b[^}]*\}/)
+  assert.equal(parsePricingMarkdown(fixture).source, PRICING_URL)
+  assert.equal(parseCbrXml('<ValCurs><Valute><CharCode>USD</CharCode><Value>80</Value></Valute></ValCurs>').source, RATE_URL)
+  assert.equal('parsePricingMarkdown' in indexModule, false)
+  assert.equal('parseCbrXml' in indexModule, false)
 })

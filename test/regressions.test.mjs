@@ -3,10 +3,13 @@ import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
 import { checkHolidaysFreshness, holidaysExpireSoon, shouldRouteV4ProToFlash } from '../session-utils.js'
-import { RATE_TTL_MS, SESSION_READ_TIMEOUT_MS, TITLE_ERROR_TTL_MS } from '../constants.js'
-
-const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
-const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
+import {
+  PRICING_URL,
+  RATE_URL,
+  RATE_TTL_MS,
+  SESSION_READ_TIMEOUT_MS,
+  TITLE_ERROR_TTL_MS,
+} from '../constants.js'
 
 const SAMPLE_PRICING = `| MODEL | MODEL | MODEL | deepseek-flash(1) | deepseek-v4-pro |
 | --- | --- | --- | --- | --- |

@@ -659,5 +659,3 @@ export function apply(ctx) {
 
   ctx.effect(() => disposeRoute)
 }
-
-export { parsePricingMarkdown, parseCbrXml }

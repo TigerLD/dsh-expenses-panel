@@ -2,9 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import { apply } from '../index.js'
-
-const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
-const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
+import { PRICING_URL, RATE_URL } from '../constants.js'
 
 const SAMPLE_PRICING = `| MODEL | MODEL | MODEL | deepseek-flash(1) | deepseek-v4-pro |
 | --- | --- | --- | --- | --- |

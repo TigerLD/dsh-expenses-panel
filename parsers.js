@@ -3,8 +3,7 @@
  * Вынесены из index.js для переиспользования и тестируемости.
  */
 
-const PRICING_URL = 'https://api-docs.deepseek.com/quick_start/pricing.md'
-const RATE_URL = 'https://www.cbr.ru/scripts/XML_daily.asp'
+import { PRICING_URL, RATE_URL } from './constants.js'
 
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
 const DEFAULT_PEAK_WEEKDAYS = [1, 2, 3, 4, 5]
@@ -165,6 +164,7 @@ export function parsePricingMarkdown(text) {
   const peakHolidaysConfirmed = /excluding\s+Chinese\s+public\s+holidays/i.test(scheduleSentence)
 
   return {
+    source: PRICING_URL,
     models,
     peakWindowsUtc,
     peakWeekdays,
@@ -192,5 +192,3 @@ export function parseCbrXml(text) {
     source: RATE_URL,
   }
 }
-
-export { PRICING_URL, RATE_URL }
