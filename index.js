@@ -354,12 +354,20 @@ export function apply(ctx) {
       throw new Error('некорректный ответ хранилища списка сессий')
     }
     const records = []
+    let invalidRecords = 0
     for (const record of raw) {
       const header = record && record.header
       if (!header || typeof header.id !== 'string' || !header.id) {
-        throw new Error('некорректная запись в списке сессий')
+        invalidRecords += 1
+        continue
       }
       records.push(record)
+    }
+    if (invalidRecords > 0) {
+      ctx.logger?.warn?.(
+        'expenses-panel: пропущено некорректных записей listSessions: %d',
+        invalidRecords,
+      )
     }
 
     const now = Date.now()
@@ -492,6 +500,7 @@ export function apply(ctx) {
       generatedAt: now,
       today: todayKey,
       timezone: hostTimeZone(),
+      invalidRecords,
       skippedUsage: sessions.reduce(
         (total, row) => total + (row && typeof row.skippedUsage === 'number' ? row.skippedUsage : 0),
         0,

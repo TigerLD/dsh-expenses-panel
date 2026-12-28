@@ -1263,8 +1263,9 @@ window.__ModuleLoader__.load({
       const allTotals = React.useMemo(() => aggregateRows(rows, (row) => row), [rows])
       const todayTotals = React.useMemo(() => aggregateRows(rows, (row) => row.today), [rows])
       const unreadable = React.useMemo(
-        () => rows.reduce((total, row) => total + (row && row.error ? 1 : 0), 0),
-        [rows],
+        () => rows.reduce((total, row) => total + (row && row.error ? 1 : 0), 0)
+          + (data ? count(data.invalidRecords) : 0),
+        [rows, data],
       )
       const missingModels = React.useMemo(() => collectMissingModels(rows, pricing), [rows, pricing])
       const now = useNow(60 * 1000)

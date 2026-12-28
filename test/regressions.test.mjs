@@ -52,8 +52,9 @@ function createHarness({ records, readSession, listSessions, readTitleSnapshots 
   const routes = []
   const readCalls = []
   const titleCalls = []
+  const warnings = []
   const ctx = {
-    logger: { warn: () => {} },
+    logger: { warn: (...args) => warnings.push(args) },
     effect(fn) {
       const dispose = fn()
       return typeof dispose === 'function' ? dispose : () => {}
@@ -106,7 +107,7 @@ function createHarness({ records, readSession, listSessions, readTitleSnapshots 
     return { response, payload: response.body ? JSON.parse(response.body) : null }
   }
 
-  return { call, get, readCalls, titleCalls, routes }
+  return { call, get, readCalls, titleCalls, warnings, routes }
 }
 
 async function withFetch(fetchImpl, work) {
@@ -777,6 +778,43 @@ test('не-массив listSessions приводит к явной ошибке
     const { response, payload } = await plugin.get('/expenses-panel/data?rates=1')
     assert.equal(response.status, 500)
     assert.equal(payload.error, 'внутренняя ошибка сервера')
+  })
+})
+
+test('записи listSessions без header.id пропускаются, остальные сессии собираются', async () => {
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [
+      null,
+      { live: false },
+      { header: { id: 'healthy', createdAt: ts, cwd: '/work/app' }, live: false },
+    ],
+    readSession: (id) => ({
+      session: { id, createdAt: ts },
+      events: [
+        {
+          type: 'assistant/message',
+          time: ts,
+          data: {
+            message: { source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' } },
+            usage: { inputTokens: 11, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 2 },
+          },
+        },
+      ],
+    }),
+  })
+
+  await withFetch(fetchImpl, async () => {
+    const { response, payload } = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(response.status, 200)
+    assert.deepEqual(payload.sessions.map((row) => row.id), ['healthy'])
+    assert.equal(payload.sessions[0].input, 11)
+    assert.equal(payload.invalidRecords, 2)
+    assert.equal(plugin.warnings.length, 1)
+    assert.equal(plugin.warnings[0][1], 2)
+    assert.deepEqual(plugin.titleCalls, ['healthy'])
+    assert.deepEqual(plugin.readCalls, ['healthy'])
   })
 })
 
