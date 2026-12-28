@@ -2,6 +2,19 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [1.1.10] — 2026-12-28
+
+### Исправлено
+
+- После таймаута `readSession` запрос `refresh=1` запускает одно новое чтение; обычный GET второй чтение не запускает, одновременно допускается не более двух незавершённых чтений на сессию, а поздний результат старого промиса не затирает новый.
+- `historicalModelMatch` и `findModelPricing` используют единое правило: нечёткое сопоставление только для имён, начинающихся с `deepseek`, а `flash`/`pro` — отдельный сегмент имени; ключ тарифа в клиенте выбирается по сегменту, а не по `indexOf`.
+- Записи `listSessions` без `header.id` (`null`, `{live:false}` и другие) пропускаются до чтения заголовков и журналов и больше не приводят весь отчёт к HTTP 500. В лог пишется предупреждение, в payload добавляется `invalidRecords`, клиент показывает предупреждение о неполных итогах; здоровые сессии собираются как обычно.
+- `PRICING_URL` и `RATE_URL` объявлены только в `constants.js`; `parsers.js` импортирует их, а неиспользуемый реэкспорт парсеров из `index.js` удалён.
+
+### Изменено
+
+- Добавлены регрессионные тесты на все исправления, общая таблица кейсов `test/model-match-cases.json` для серверного и клиентского матчеров и тест, что постороннее `9:00–17:00` после фразы о пиковых часах не меняет подтверждённые окна.
+
 ## [1.1.9] — 2026-12-28
 
 ### Изменено
@@ -216,7 +229,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.9...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.10...HEAD
+[1.1.10]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.10
 [1.1.9]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.9
 [1.1.8]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.8
 [1.1.7]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.7
