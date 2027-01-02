@@ -2,6 +2,17 @@
 
 Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии следуют [семантическому версионированию](https://semver.org/lang/ru/).
 
+## [1.1.13] — 2027-01-02
+
+### Исправлено
+
+- Дедлайн сбора и ошибки чтения больше не затирают здоровый кеш: если для сессии есть успешная строка в кеше, а новое чтение не уложилось в `COLLECT_DEADLINE_MS`, возвращается прежняя строка с `stale: true`, кеш не перезаписывается, а сессия перечитывается на следующем запросе; `deadlineExceeded` сохраняется в payload. Повреждённые и зависшие журналы (`SESSION_READ_TIMEOUT_MS`) обрабатываются как раньше. Клиент показывает «Часть данных из прошлого чтения, обновляем…».
+- После исчерпания трёх автоматических повторов при `deadlineExceeded: true` клиент показывает «Собраны не все сессии. Нажмите «Обновить», чтобы дочитать» вместо «дочитываем».
+
+### Изменено
+
+- Добавлены регрессионные тесты на сохранение итогов при `refresh=1` с общим дедлайном, повторное чтение stale-сессий и клиентские сообщения при stale-строках и после исчерпания повторов.
+
 ## [1.1.12] — 2027-01-02
 
 ### Исправлено
@@ -258,7 +269,8 @@
 - Автоматическое обновление отчёта, кнопки «Обновить» и «Запросить курс и цены», встроенные резервные тарифы и курс.
 - Русский интерфейс, лицензия MIT, README с установкой и серверные unit-тесты.
 
-[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.12...HEAD
+[Unreleased]: https://github.com/TigerLD/dsh-expenses-panel/compare/v1.1.13...HEAD
+[1.1.13]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.13
 [1.1.12]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.12
 [1.1.11]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.11
 [1.1.10]: https://github.com/TigerLD/dsh-expenses-panel/releases/tag/v1.1.10

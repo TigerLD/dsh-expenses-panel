@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const DATA_URL = '/expenses-panel/data'
     const NUMBER_LOCALE = 'ru-RU'
     /** Должна совпадать с version в package.json — это проверяется тестом. */
-    const PLUGIN_VERSION = '1.1.12'
+    const PLUGIN_VERSION = '1.1.13'
     const STATS_DEADLINE_RETRY_MS = 3000
     const STATS_DEADLINE_MAX_RETRIES = 3
 
