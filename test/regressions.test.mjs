@@ -1763,6 +1763,88 @@ test('общий дедлайн сбора ограничивает время �
   })
 })
 
+test('исчерпание общего бюджета не помечает незавершённые чтения как зависшие', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  t.mock.timers.setTime(ts)
+  const total = 17
+  const records = Array.from({ length: total }, (_, index) => ({
+    header: { id: 'late-' + index, createdAt: ts, cwd: '/work/app' },
+    live: false,
+  }))
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  let releaseLast
+  const plugin = createHarness({
+    records,
+    readSession: (id) => {
+      reads += 1
+      if (id === 'late-16') {
+        return new Promise((resolve) => {
+          releaseLast = () =>
+            resolve({
+              session: { id, createdAt: ts },
+              events: [
+                {
+                  type: 'assistant/message',
+                  time: ts,
+                  data: {
+                    message: {
+                      source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' },
+                    },
+                    usage: { inputTokens: 7, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+                  },
+                },
+              ],
+            })
+        })
+      }
+      return new Promise(() => {})
+    },
+  })
+  const flush = async () => {
+    for (let index = 0; index < 8; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  await withFetch(fetchImpl, async () => {
+    const firstPromise = plugin.get('/expenses-panel/data?rates=1')
+    while (reads < 4) await flush()
+    for (let step = 0; step < 4; step += 1) {
+      t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+      await flush()
+    }
+    t.mock.timers.tick(COLLECT_DEADLINE_MS - 4 * SESSION_READ_TIMEOUT_MS)
+    await flush()
+    const first = await Promise.race([
+      firstPromise,
+      new Promise((resolve) => setImmediate(() => resolve(null))),
+    ])
+    assert.ok(first, 'первый сбор должен завершиться по общему дедлайну')
+    assert.equal(reads, total)
+    const firstRow = first.payload.sessions.find((row) => row.id === 'late-16')
+    assert.equal(firstRow.error, 'не удалось прочитать журнал сессии')
+    assert.equal(first.payload.deadlineExceeded, true)
+    assert.equal(typeof releaseLast, 'function')
+
+    const secondPromise = plugin.get('/expenses-panel/data')
+    await flush()
+    releaseLast()
+    await flush()
+    const second = await Promise.race([
+      secondPromise,
+      new Promise((resolve) => setImmediate(() => resolve(null))),
+    ])
+    assert.ok(second, 'второй сбор должен дождаться того же чтения, а не запускать новое')
+    assert.equal(reads, total, 'повторное чтение late-16 не должно запускаться')
+    const secondRow = second.payload.sessions.find((row) => row.id === 'late-16')
+    assert.equal(secondRow.error, null)
+    assert.equal(secondRow.input, 7)
+    assert.equal(second.payload.deadlineExceeded, false)
+  })
+})
+
 test('rates=1&refresh=1 после обновления курса не отдаёт старый payload', async () => {
   const originalNow = Date.now
   let fakeNow = Date.UTC(2026, 11, 20, 2, 0, 0)

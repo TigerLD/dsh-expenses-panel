@@ -347,10 +347,15 @@ export function apply(ctx) {
     return { titles, failed }
   }
 
-  function readSessionLimited(id, force = false, timeoutMs = SESSION_READ_TIMEOUT_MS) {
+  function readSessionLimited(
+    id,
+    force = false,
+    timeoutMs = SESSION_READ_TIMEOUT_MS,
+    markTimedOut = true,
+  ) {
     const timeoutError = () => new TimeoutError('readSession: превышено время ожидания')
     const wait = (state) => withTimeout(() => state.pending, timeoutMs, 'readSession').catch((error) => {
-      if (error instanceof TimeoutError) state.timedOut = true
+      if (error instanceof TimeoutError && markTimedOut) state.timedOut = true
       throw error
     })
 
@@ -507,10 +512,14 @@ export function apply(ctx) {
         return cacheFailedRead()
       }
       try {
+        // Таймаут из-за общего бюджета сбора не означает, что чтение зависло:
+        // не помечаем его timedOut, чтобы следующий запрос мог дождаться результата.
+        const limitedByDeadline = remaining < SESSION_READ_TIMEOUT_MS
         const snapshot = await readSessionLimited(
           id,
           force,
           Math.min(SESSION_READ_TIMEOUT_MS, remaining),
+          !limitedByDeadline,
         )
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
