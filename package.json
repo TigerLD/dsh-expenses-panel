@@ -1,6 +1,6 @@
 {
   "name": "@local/expenses-panel",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "private": true,
   "license": "MIT",
   "description": "Панель «Расходы» для веб-интерфейса DeepSeek Harness: токены, запросы к модели и вызовы инструментов по всем сессиям; учитываются модель, провайдер и время запроса. Тарифы берутся с официального сайта DeepSeek (только для провайдеров DeepSeek), стоимость пересчитывается в рубли по курсу ЦБ РФ.",
@@ -11,6 +11,7 @@
   "homepage": "https://github.com/TigerLD/dsh-expenses-panel#readme",
   "scripts": {
     "test": "node --test",
+    "lint": "eslint .",
     "bench": "node --expose-gc scripts/bench.mjs",
     "bench:ui": "node scripts/bench-ui.mjs"
   },
@@ -42,5 +43,9 @@
       "platform": "web",
       "immediately": true
     }
+  },
+  "devDependencies": {
+    "eslint": "10.17.0",
+    "globals": "16.5.0"
   }
 }

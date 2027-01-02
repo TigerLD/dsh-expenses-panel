@@ -105,6 +105,42 @@ test('без строк PEAK парсер сообщает понятную ош
   assert.throws(() => parsePricingMarkdown(withoutPeak), /не хватает цены .*peak/)
 })
 
+test('служебные slug-ячейки заголовка (UNIT/PRICE/PRICING) не становятся моделями', () => {
+  const table = [
+    '| MODEL | MODEL | MODEL | UNIT | PRICE | PRICING | deepseek-flash | deepseek-v4-pro |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    ...ROWS.map(([label, rate, ...prices]) => {
+      return '| ' + ['PRICING(2)', label, rate, 'tokens', 'USD', 'per 1M', ...prices.map((price) => '$' + price)].join(' | ') + ' |'
+    }),
+    '',
+    'Peak hours are 01:00 - 04:00 and 06:00 - 10:00 UTC, Monday through Friday, excluding Chinese public holidays.',
+  ].join('\n')
+  const parsed = parsePricingMarkdown(table)
+  assert.deepEqual(Object.keys(parsed.models).sort(), ['deepseek-flash', 'deepseek-v4-pro'])
+  assert.equal(parsed.models['deepseek-flash'].cacheMiss.peak, 0.3)
+  assert.equal(parsed.models['deepseek-v4-pro'].output.offPeak, 1.98)
+  assert.equal(parsed.partial, false)
+  assert.deepEqual(parsed.skippedModels, [])
+})
+
+test('неполная колонка новой модели пропускается, остальные модели остаются', () => {
+  const rows = ROWS.map(([label, rate, ...prices]) => [
+    label,
+    rate,
+    prices[0],
+    prices[1],
+    '',
+  ])
+  const parsed = parsePricingMarkdown(
+    pricingTable(['deepseek-flash', 'deepseek-v4-pro', 'deepseek-new'], rows),
+  )
+  assert.deepEqual(Object.keys(parsed.models).sort(), ['deepseek-flash', 'deepseek-v4-pro'])
+  assert.equal(parsed.models['deepseek-flash'].cacheHit.peak, 0.006)
+  assert.equal(parsed.models['deepseek-v4-pro'].cacheMiss.offPeak, 0.66)
+  assert.equal(parsed.partial, true)
+  assert.deepEqual(parsed.skippedModels, ['deepseek-new'])
+})
+
 test('без сноски о пиковых часах используются резервные значения с явным флагом', () => {
   const withoutFootnote = fixture.replace(/^\(2\) Off-peak rates.*$/m, '')
   const parsed = parsePricingMarkdown(withoutFootnote)
@@ -203,20 +239,26 @@ test('цены не склеивают лишние цифры и не теря�
     row[2] === '0.003' ? '-0.003' : row[2],
     row[3],
   ])
-  assert.throws(
-    () => parsePricingMarkdown(pricingTable(['deepseek-flash', 'deepseek-v4-pro'], negative)),
-    /не хватает цены/,
+  const parsedNegative = parsePricingMarkdown(
+    pricingTable(['deepseek-flash', 'deepseek-v4-pro'], negative),
   )
+  assert.deepEqual(Object.keys(parsedNegative.models), ['deepseek-v4-pro'])
+  assert.equal(parsedNegative.models['deepseek-v4-pro'].cacheMiss.peak, 1.32)
+  assert.equal(parsedNegative.partial, true)
+  assert.deepEqual(parsedNegative.skippedModels, ['deepseek-flash'])
   const trailing = ROWS.map((row) => [
     row[0],
     row[1],
     row[2] === '0.003' ? '0.003 (1)' : row[2],
     row[3],
   ])
-  assert.throws(
-    () => parsePricingMarkdown(pricingTable(['deepseek-flash', 'deepseek-v4-pro'], trailing)),
-    /не хватает цены/,
+  const parsedTrailing = parsePricingMarkdown(
+    pricingTable(['deepseek-flash', 'deepseek-v4-pro'], trailing),
   )
+  assert.deepEqual(Object.keys(parsedTrailing.models), ['deepseek-v4-pro'])
+  assert.equal(parsedTrailing.models['deepseek-v4-pro'].output.offPeak, 1.98)
+  assert.equal(parsedTrailing.partial, true)
+  assert.deepEqual(parsedTrailing.skippedModels, ['deepseek-flash'])
 })
 
 test('курс ЦБ с Nominal ≠ 1 и запятой в Value', () => {
@@ -228,6 +270,23 @@ test('курс ЦБ с Nominal ≠ 1 и запятой в Value', () => {
   assert.equal(parsed.date, '16.12.2026')
 })
 
+test('курс ЦБ без Nominal или вне допустимого диапазона отклоняется', () => {
+  assert.throws(
+    () =>
+      parseCbrXml(
+        '<ValCurs><Valute><CharCode>USD</CharCode><Value>83,3603</Value></Valute></ValCurs>',
+      ),
+    /Nominal/,
+  )
+  const xml = (value) =>
+    '<ValCurs><Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>' +
+    value +
+    '</Value></Valute></ValCurs>'
+  assert.throws(() => parseCbrXml(xml('0.01')), /диапазона/)
+  assert.throws(() => parseCbrXml(xml('100000')), /диапазона/)
+  assert.equal(parseCbrXml(xml('83,3603')).usdRub, 83.3603)
+})
+
 test('URL источников объявлены только в constants.js, а парсеры не реэкспортируются из index.js', () => {
   const parsersSource = readFileSync(new URL('../parsers.js', import.meta.url), 'utf8')
   assert.match(
@@ -235,9 +294,19 @@ test('URL источников объявлены только в constants.js, 
     /import\s*\{[^}]*\bPRICING_URL\b[^}]*\bRATE_URL\b[^}]*\}\s*from\s*'\.\/constants\.js'/,
   )
   assert.doesNotMatch(parsersSource, /\b(?:const|let|var)\s+(?:PRICING_URL|RATE_URL)\b/)
+  assert.doesNotMatch(
+    parsersSource,
+    /\b(?:const|let|var)\s+(?:DEFAULT_PEAK_WINDOWS|DEFAULT_PEAK_WEEKDAYS)\b/,
+  )
+  assert.match(parsersSource, /\bDEFAULT_PEAK_WINDOWS\b[\s\S]*from '\.\/constants\.js'/)
   assert.doesNotMatch(parsersSource, /export\s*\{[^}]*\b(?:PRICING_URL|RATE_URL)\b[^}]*\}/)
   assert.equal(parsePricingMarkdown(fixture).source, PRICING_URL)
-  assert.equal(parseCbrXml('<ValCurs><Valute><CharCode>USD</CharCode><Value>80</Value></Valute></ValCurs>').source, RATE_URL)
+  assert.equal(
+    parseCbrXml(
+      '<ValCurs><Valute><CharCode>USD</CharCode><Nominal>1</Nominal><Value>80</Value></Valute></ValCurs>',
+    ).source,
+    RATE_URL,
+  )
   assert.equal('parsePricingMarkdown' in indexModule, false)
   assert.equal('parseCbrXml' in indexModule, false)
 })

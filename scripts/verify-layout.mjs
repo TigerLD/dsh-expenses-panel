@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { mkdirSync, existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { extname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
@@ -26,7 +26,7 @@ const server = createServer((req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost')
     const file = resolve(root, '.' + decodeURIComponent(url.pathname))
-    if (!file.startsWith(root) || !existsSync(file) || !statSync(file).isFile()) {
+    if (!file.startsWith(root + sep) || !existsSync(file) || !statSync(file).isFile()) {
       res.writeHead(404)
       res.end('not found')
       return
@@ -35,7 +35,7 @@ const server = createServer((req, res) => {
     res.end(readFileSync(file))
   } catch (error) {
     res.writeHead(500)
-    res.end(String(error))
+    res.end('internal error')
   }
 })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))

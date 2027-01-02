@@ -6,14 +6,6 @@
 const PEAK_PRICING_START_UTC = Date.UTC(2026, 7, 16, 16, 0, 0) // 16.08.2026 16:00 UTC
 const CURRENT_TARIFF_START_UTC = Date.UTC(2026, 8, 10, 4, 0, 0) // 10.09.2026 04:00 UTC
 
-/**
- * Дата из первоначального анонса 10.09.2026 (04:00 UTC 14.09.2026), когда планировалась
- * маршрутизация deepseek-v4-pro на V4.1-Flash по ценам Flash. В тот же день в Change Log
- * DeepSeek уточнила, что V4 Pro продолжает работу после 14.09.2026 с прежней тарификацией,
- * а действующая страница цен указывает DeepSeek-V4-Pro-0813. В расчёте не применяется.
- */
-const V4_PRO_FLASH_ROUTING_START_UTC = Date.UTC(2026, 8, 14, 4, 0, 0) // 14.09.2026 04:00 UTC
-
 /** Пиковые интервалы в минутах UTC: 01:00–04:00 и 06:00–10:00. */
 const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
 /** Дни недели (0 — воскресенье) с пиковыми ценами: понедельник–пятница. */
@@ -64,6 +56,8 @@ const RECENT_SESSION_WINDOW_MS = 24 * 60 * 60 * 1000
 const RECENT_SESSION_REFRESH_MS = 5 * 60 * 1000
 const READ_CONCURRENCY = 4
 const SESSION_READ_TIMEOUT_MS = 10 * 1000
+/** Общий бюджет одной сборки отчёта: после него возвращается частичный результат. */
+const COLLECT_DEADLINE_MS = 45 * 1000
 
 /** Базовые цены на случай недоступности официальной страницы. */
 const BASELINE_PRICING = {
@@ -140,5 +134,5 @@ export {
   RECENT_SESSION_REFRESH_MS,
   READ_CONCURRENCY,
   SESSION_READ_TIMEOUT_MS,
-  V4_PRO_FLASH_ROUTING_START_UTC,
+  COLLECT_DEADLINE_MS,
 }

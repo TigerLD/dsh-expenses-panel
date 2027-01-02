@@ -1,14 +1,17 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 
-import { apply } from '../index.js'
-import { checkHolidaysFreshness, holidaysExpireSoon, shouldRouteV4ProToFlash } from '../session-utils.js'
+import { apply, TimeoutError } from '../index.js'
+import { checkHolidaysFreshness, holidaysExpireSoon, tariffHistoryFor } from '../session-utils.js'
 import {
   PRICING_URL,
   RATE_URL,
   RATE_TTL_MS,
   SESSION_READ_TIMEOUT_MS,
   TITLE_ERROR_TTL_MS,
+  COLLECT_DEADLINE_MS,
+  TARIFF_HISTORY,
 } from '../constants.js'
 
 const SAMPLE_PRICING = `| MODEL | MODEL | MODEL | deepseek-flash(1) | deepseek-v4-pro |
@@ -243,10 +246,51 @@ test('payload.holidaysExpireSoon предупреждает за 90 дней д�
   })
 })
 
-test('граница маршрутизации v4-pro на Flash 14.09.2026 04:00 UTC', () => {
-  const start = Date.UTC(2026, 8, 14, 4, 0, 0)
-  assert.equal(shouldRouteV4ProToFlash(start - 1), false)
-  assert.equal(shouldRouteV4ProToFlash(start), true)
+test('таймаут — отдельный тип ошибки, а не совпадение текста сообщения', () => {
+  const fake = new Error('readSession: превышено время ожидания')
+  assert.equal(fake instanceof TimeoutError, false)
+  const real = new TimeoutError('readSession: превышено время ожидания')
+  assert.equal(real instanceof TimeoutError, true)
+  const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /includes\(['"]превышено время ожидания['"]\)/)
+  assert.match(source, /error instanceof TimeoutError/)
+})
+
+test('tariffHistoryFor выбирает последнюю дату независимо от порядка TARIFF_HISTORY', () => {
+  const original = TARIFF_HISTORY.slice()
+  try {
+    const earlier = Date.UTC(2026, 7, 16, 16, 0, 0)
+    const later = Date.UTC(2026, 8, 1, 0, 0, 0)
+    TARIFF_HISTORY.length = 0
+    TARIFF_HISTORY.push(
+      { effectiveFromUtc: later, models: { 'deepseek-v4-pro': {} } },
+      { effectiveFromUtc: earlier, models: { 'deepseek-v4-pro': {} } },
+    )
+    const selected = tariffHistoryFor(Date.UTC(2026, 8, 5, 0, 0, 0))
+    assert.equal(selected.effectiveFromUtc, later)
+    assert.equal(tariffHistoryFor(Date.UTC(2026, 7, 1, 0, 0, 0)), null)
+  } finally {
+    TARIFF_HISTORY.length = 0
+    TARIFF_HISTORY.push(...original)
+  }
+})
+
+test('исторические тарифы в payload не разделяют вложенные объекты с TARIFF_HISTORY', async () => {
+  const { fetchImpl } = createFetchStub()
+  const plugin = createHarness({
+    records: [],
+    readSession: () => ({ session: {}, events: [] }),
+  })
+  await withFetch(fetchImpl, async () => {
+    const { payload } = await plugin.get('/expenses-panel/data?rates=1')
+    const entry = TARIFF_HISTORY[0]
+    const name = Object.keys(entry.models)[0]
+    const key = name + '@' + new Date(entry.effectiveFromUtc).toISOString().slice(0, 10)
+    assert.notEqual(payload.pricing.models[key], entry.models[name])
+    for (const kind of ['cacheHit', 'cacheMiss', 'output']) {
+      assert.notEqual(payload.pricing.models[key][kind], entry.models[name][kind])
+    }
+  })
 })
 
 test('ответ не раскрывает полный путь и parentSession', async () => {
@@ -1648,6 +1692,74 @@ test('таймаут readTitleSnapshots передаёт AbortSignal в Harness'
     const result = await pending
     assert.equal(result.response.status, 200)
     assert.equal(signal.aborted, true)
+  })
+})
+
+test('общий дедлайн сбора ограничивает время и возвращает частичный результат', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  t.mock.timers.setTime(ts)
+  const total = 25
+  const records = Array.from({ length: total }, (_, index) => ({
+    header: { id: 'deadline-' + index, createdAt: ts, cwd: '/work/app' },
+    live: false,
+  }))
+  const { fetchImpl } = createFetchStub()
+  let reads = 0
+  const plugin = createHarness({
+    records,
+    readSession: (id) => {
+      reads += 1
+      if (id === 'deadline-0' || id === 'deadline-1') {
+        return {
+          session: { id, createdAt: ts },
+          events: [
+            {
+              type: 'assistant/message',
+              time: ts,
+              data: {
+                message: {
+                  source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' },
+                },
+                usage: { inputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1 },
+              },
+            },
+          ],
+        }
+      }
+      return new Promise(() => {})
+    },
+  })
+  const flush = async () => {
+    for (let index = 0; index < 5; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+
+  await withFetch(fetchImpl, async () => {
+    const pending = plugin.get('/expenses-panel/data?rates=1')
+    while (reads < 6) await flush()
+    for (let step = 0; step < 4; step += 1) {
+      t.mock.timers.tick(SESSION_READ_TIMEOUT_MS)
+      await flush()
+    }
+    t.mock.timers.tick(COLLECT_DEADLINE_MS - 4 * SESSION_READ_TIMEOUT_MS)
+    await flush()
+    const result = await Promise.race([
+      pending,
+      new Promise((resolve) => setImmediate(() => resolve(null))),
+    ])
+    assert.ok(result, 'сбор должен завершиться по общему дедлайну')
+    assert.equal(result.response.status, 200)
+    const payload = result.payload
+    assert.equal(payload.sessions.length, total)
+    assert.equal(payload.partial, true)
+    assert.equal(payload.deadlineExceeded, true)
+    assert.equal(payload.sessions.find((row) => row.id === 'deadline-0').input, 5)
+    assert.equal(payload.sessions.find((row) => row.id === 'deadline-1').error, null)
+    const failed = payload.sessions.filter((row) => row.error)
+    assert.equal(failed.length, total - 2)
+    assert.ok(reads < total, 'после дедлайна новые чтения не запускаются: ' + reads)
   })
 })
 

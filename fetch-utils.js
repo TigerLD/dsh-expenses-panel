@@ -3,7 +3,7 @@
  * Вынесены из index.js.
  */
 
-import { MAX_FETCH_BYTES, FETCH_TIMEOUT_MS, PRICING_URL, RATE_URL } from './constants.js'
+import { MAX_FETCH_BYTES, FETCH_TIMEOUT_MS } from './constants.js'
 
 function declaredContentLength(response) {
   const headers = response && response.headers
@@ -82,4 +82,4 @@ async function fetchBytes(url) {
   }
 }
 
-export { readLimitedBody, fetchBytes, PRICING_URL, RATE_URL }
+export { readLimitedBody, fetchBytes }

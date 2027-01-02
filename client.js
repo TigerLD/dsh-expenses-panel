@@ -20,7 +20,7 @@ window.__ModuleLoader__.load({
     const DATA_URL = '/expenses-panel/data'
     const NUMBER_LOCALE = 'ru-RU'
     /** Должна совпадать с version в package.json — это проверяется тестом. */
-    const PLUGIN_VERSION = '1.1.10'
+    const PLUGIN_VERSION = '1.1.11'
 
     /**
      * Интерфейс панели всегда русский: один и тот же словарь регистрируется
@@ -497,7 +497,7 @@ window.__ModuleLoader__.load({
     }
 
     function costOfUsage(groups, pricing, usdRub) {
-      const result = { rub: 0, missing: [] }
+      const result = { rub: 0, missing: [], rateMissing: false }
       if (!groups) return result
       const priceModels = pricing && pricing.models ? pricing.models : {}
       const rate = count(usdRub)
@@ -523,7 +523,7 @@ window.__ModuleLoader__.load({
         }
         result.rub += usd * rate
       }
-      if (hasUsage && !(rate > 0)) result.missing.push('курс ЦБ')
+      if (hasUsage && !(rate > 0)) result.rateMissing = true
       return result
     }
 
@@ -659,6 +659,9 @@ window.__ModuleLoader__.load({
           offPeakMissing: offPeakCost.missing,
           cost: cost.rub,
           missing: cost.missing,
+          rateMissing: cost.rateMissing === true,
+          peakRateMissing: peakCost.rateMissing === true,
+          offPeakRateMissing: offPeakCost.rateMissing === true,
         })
       }
       result.sort((a, b) => b.cost - a.cost || b.input - a.input)
@@ -743,6 +746,9 @@ window.__ModuleLoader__.load({
         }
         const failed = Boolean(row && row.error)
         const cost = row && !failed ? costOfUsage(row.models, pricing, usdRub) : null
+        const costIncomplete = Boolean(
+          cost && ((cost.missing && cost.missing.length) || cost.rateMissing === true),
+        )
         const failedValue = failed ? '—' : null
         const skipped = !failed && row && count(row.skippedUsage) > 0 ? count(row.skippedUsage) : 0
         const values = [
@@ -759,7 +765,7 @@ window.__ModuleLoader__.load({
           failedValue !== null ? failedValue : row ? count(row.toolCalls) : 0,
           formatCsvCost(cost),
           failed ? 'ошибка' : skipped > 0 ? 'частично' : 'ok',
-          failed ? '—' : (cost && cost.missing && cost.missing.length) || skipped > 0 ? 'да' : 'нет',
+          failed ? '—' : costIncomplete || skipped > 0 ? 'да' : 'нет',
           failed ? '—' : skipped,
           failed ? '—' : rowHasAssumption(row, pricing) ? 'да' : 'нет',
         ]
@@ -776,7 +782,7 @@ window.__ModuleLoader__.load({
 
     function formatEstimate(cost) {
       if (!cost) return '—'
-      if (cost.missing && cost.missing.length) {
+      if ((cost.missing && cost.missing.length) || cost.rateMissing === true) {
         if (!(cost.rub > 0)) return '—*'
         return formatRub(cost.rub) + '*'
       }
@@ -785,14 +791,14 @@ window.__ModuleLoader__.load({
 
     function formatCsvCost(cost) {
       if (!cost || !Number.isFinite(cost.rub) || !(cost.rub >= 0)) return ''
-      if (cost.missing && cost.missing.length && !(cost.rub > 0)) return ''
+      if (((cost.missing && cost.missing.length) || cost.rateMissing === true) && !(cost.rub > 0)) return ''
       return cost.rub.toFixed(4).replace('.', ',')
     }
 
     function costWarning(cost) {
-      if (!cost || !cost.missing || !cost.missing.length) return undefined
-      const rateMissing = cost.missing.includes('курс ЦБ')
-      const models = cost.missing.filter((model) => model !== 'курс ЦБ')
+      const models = cost && Array.isArray(cost.missing) ? cost.missing : []
+      const rateMissing = Boolean(cost && cost.rateMissing === true)
+      if (!models.length && !rateMissing) return undefined
       const parts = []
       if (models.length) parts.push(text('missingPrices', { models: models.join(', ') }))
       if (rateMissing) parts.push(text('missingRate'))
@@ -1118,10 +1124,22 @@ window.__ModuleLoader__.load({
               ),
             ),
             h('tbody', null, items.map((item) => {
-              const cost = { rub: item.cost, missing: item.missing || [] }
+              const cost = {
+                rub: item.cost,
+                missing: item.missing || [],
+                rateMissing: item.rateMissing === true,
+              }
               const costTitle = costWarning(cost)
-              const peakCost = { rub: item.peakCost, missing: item.peakMissing || [] }
-              const offPeakCost = { rub: item.offPeakCost, missing: item.offPeakMissing || [] }
+              const peakCost = {
+                rub: item.peakCost,
+                missing: item.peakMissing || [],
+                rateMissing: item.peakRateMissing === true,
+              }
+              const offPeakCost = {
+                rub: item.offPeakCost,
+                missing: item.offPeakMissing || [],
+                rateMissing: item.offPeakRateMissing === true,
+              }
               return h('tr', { key: item.key },
                 h('td', { className: 'dxp-tariff-model' }, item.label),
                 h('td', { className: 'dxp-num' }, formatTokens(item.input)),
@@ -1133,7 +1151,11 @@ window.__ModuleLoader__.load({
             })),
           ),
           h('div', { className: 'dxp-model-cards' }, items.map((item) => {
-            const cost = { rub: item.cost, missing: item.missing || [] }
+            const cost = {
+              rub: item.cost,
+              missing: item.missing || [],
+              rateMissing: item.rateMissing === true,
+            }
             const costTitle = costWarning(cost)
             return h('article', { key: item.key, className: 'dxp-model-card' },
               h('div', { className: 'dxp-model-card-head' },
@@ -1155,13 +1177,21 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dxp-model-card-fact' },
                   h('span', { className: 'dxp-model-card-fact-label' }, text('peakRub')),
                   h('span', { className: 'dxp-model-card-fact-value' },
-                    formatEstimate({ rub: item.peakCost, missing: item.peakMissing || [] }),
+                    formatEstimate({
+                      rub: item.peakCost,
+                      missing: item.peakMissing || [],
+                      rateMissing: item.peakRateMissing === true,
+                    }),
                   ),
                 ),
                 h('div', { className: 'dxp-model-card-fact' },
                   h('span', { className: 'dxp-model-card-fact-label' }, text('offPeakRub')),
                   h('span', { className: 'dxp-model-card-fact-value' },
-                    formatEstimate({ rub: item.offPeakCost, missing: item.offPeakMissing || [] }),
+                    formatEstimate({
+                      rub: item.offPeakCost,
+                      missing: item.offPeakMissing || [],
+                      rateMissing: item.offPeakRateMissing === true,
+                    }),
                   ),
                 ),
               ),
@@ -1191,7 +1221,7 @@ window.__ModuleLoader__.load({
               className: 'dxp-session-meta',
               title: row.error
                 ? text('unreadableHint')
-                : row.folder || baseName(row.cwd) || '',
+                : row.folder || '',
             }, meta, historical ? h(AssumptionBadge) : null)
             : null,
           h('span', { className: 'dxp-mobile-cost' },
@@ -1435,7 +1465,7 @@ window.__ModuleLoader__.load({
         document.body.appendChild(link)
         link.click()
         link.remove()
-        URL.revokeObjectURL(url)
+        setTimeout(() => URL.revokeObjectURL(url), 0)
       }
 
       const toolbar = data

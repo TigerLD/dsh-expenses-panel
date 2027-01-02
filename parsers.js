@@ -3,10 +3,12 @@
  * Вынесены из index.js для переиспользования и тестируемости.
  */
 
-import { PRICING_URL, RATE_URL } from './constants.js'
-
-const DEFAULT_PEAK_WINDOWS = [[60, 240], [360, 600]]
-const DEFAULT_PEAK_WEEKDAYS = [1, 2, 3, 4, 5]
+import {
+  PRICING_URL,
+  RATE_URL,
+  DEFAULT_PEAK_WINDOWS,
+  DEFAULT_PEAK_WEEKDAYS,
+} from './constants.js'
 
 function parseDecimal(raw) {
   const cleaned = String(raw || '').replace(/[^0-9.,]/g, '')
@@ -67,9 +69,9 @@ export function parsePricingMarkdown(text) {
   }
   if (!modelNames.length) throw new Error('в ответе нет таблицы моделей')
 
-  const models = {}
+  const collected = {}
   for (const name of modelNames) {
-    models[name] = {
+    collected[name] = {
       cacheHit: { peak: null, offPeak: null },
       cacheMiss: { peak: null, offPeak: null },
       output: { peak: null, offPeak: null },
@@ -92,18 +94,44 @@ export function parsePricingMarkdown(text) {
     for (let modelIndex = 0; modelIndex < modelNames.length; modelIndex += 1) {
       const value = parsePrice(cells[modelIndexes[modelIndex]])
       if (value == null) continue
-      models[modelNames[modelIndex]][kind][rate] = value
+      collected[modelNames[modelIndex]][kind][rate] = value
     }
   }
 
+  const models = {}
+  const skipped = []
   for (const name of modelNames) {
+    const prices = collected[name]
+    const hasAnyPrice = ['cacheHit', 'cacheMiss', 'output'].some(
+      (kind) => prices[kind].peak != null || prices[kind].offPeak != null,
+    )
+    // Служебные ячейки заголовка (UNIT, PRICE, PRICING) похожи на slug,
+    // но у них нет цен: колонкой модели считаем deepseek-* или колонку
+    // хотя бы с одной распознанной ценой.
+    if (!name.startsWith('deepseek') && !hasAnyPrice) continue
+    let missing = null
     for (const kind of ['cacheHit', 'cacheMiss', 'output']) {
       for (const rate of ['peak', 'offPeak']) {
-        if (models[name][kind][rate] == null) {
-          throw new Error('не хватает цены ' + kind + '/' + rate + ' для модели ' + name)
+        if (prices[kind][rate] == null) {
+          missing = kind + '/' + rate
+          break
         }
       }
+      if (missing) break
     }
+    if (missing) {
+      skipped.push({ name, missing })
+      continue
+    }
+    models[name] = prices
+  }
+
+  if (!Object.keys(models).length) {
+    if (skipped.length) {
+      const first = skipped[0]
+      throw new Error('не хватает цены ' + first.missing + ' для модели ' + first.name)
+    }
+    throw new Error('в ответе нет таблицы моделей')
   }
 
   const flat = String(text || '').replace(/\s+/g, ' ')
@@ -166,6 +194,8 @@ export function parsePricingMarkdown(text) {
   return {
     source: PRICING_URL,
     models,
+    partial: skipped.length > 0,
+    skippedModels: skipped.map((item) => item.name),
     peakWindowsUtc,
     peakWeekdays,
     peakWindowsConfirmed,
@@ -183,11 +213,18 @@ export function parseCbrXml(text) {
   if (!usd) throw new Error('курс USD не найден в ответе ЦБ')
   const nominalMatch = /<Nominal>\s*([0-9]+)\s*<\/Nominal>/i.exec(usd)
   const valueMatch = /<Value>\s*([0-9.,]+)\s*<\/Value>/i.exec(usd)
-  const nominal = nominalMatch ? Number(nominalMatch[1]) : 1
+  if (!nominalMatch) throw new Error('в ответе ЦБ не найден Nominal для USD')
+  const nominal = Number(nominalMatch[1])
   const value = valueMatch ? parseDecimal(valueMatch[1]) : null
-  if (value == null || !(value > 0) || !(nominal > 0)) throw new Error('не удалось разобрать курс USD')
+  if (value == null || !(value > 0) || !Number.isFinite(nominal) || !(nominal > 0)) {
+    throw new Error('не удалось разобрать курс USD')
+  }
+  const usdRub = value / nominal
+  if (!Number.isFinite(usdRub) || usdRub < 1 || usdRub > 1000) {
+    throw new Error('курс USD вне допустимого диапазона')
+  }
   return {
-    usdRub: value / nominal,
+    usdRub,
     date: dateMatch ? dateMatch[1] : '',
     source: RATE_URL,
   }

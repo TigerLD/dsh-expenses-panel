@@ -23,15 +23,7 @@
  */
 
 import {
-  PEAK_PRICING_START_UTC,
-  CURRENT_TARIFF_START_UTC,
-  DEFAULT_PEAK_WINDOWS,
-  DEFAULT_PEAK_WEEKDAYS,
   CN_HOLIDAYS,
-  BEFORE_PEAK_GROUP,
-  DEEPSEEK_DIRECT_PROVIDERS,
-  UNKNOWN_PROVIDER,
-  MODEL_KEY_SEP,
   BASELINE_PRICING,
   BASELINE_RATE,
   TARIFF_HISTORY,
@@ -49,32 +41,17 @@ import {
   FORCED_RATES_MIN_INTERVAL_MS,
   RECENT_SESSION_WINDOW_MS,
   RECENT_SESSION_REFRESH_MS,
+  COLLECT_DEADLINE_MS,
 } from './constants.js'
 import { parsePricingMarkdown, parseCbrXml } from './parsers.js'
-import { dayKey, localDayBounds, hostTimeZone, beijingDayKey } from './date-utils.js'
+import { dayKey, localDayBounds, hostTimeZone } from './date-utils.js'
 import { fetchBytes } from './fetch-utils.js'
 import {
-  pad,
-  folderName,
-  emptyTokens,
-  emptyTotals,
-  addTokens,
-  hasTokens,
-  addModelUsage,
-  isPeakTime,
-  eventModel,
-  isDirectDeepSeekProvider,
-  modelKey,
-  modelDisplayName,
-  tariffHistoryFor,
-  historicalModelMatch,
   historicalTariffKey,
-  baseRow,
   foldSession,
   blankRow,
   errorText,
   mapLimit,
-  measureUsage,
   checkHolidaysFreshness,
   holidaysExpireSoon,
 } from './session-utils.js'
@@ -83,13 +60,21 @@ const ROUTE_PATH = '/expenses-panel/data'
 const SESSION_READ_ERROR_MESSAGE = 'не удалось прочитать журнал сессии'
 const INTERNAL_ERROR_MESSAGE = 'внутренняя ошибка сервера'
 
+/** Ошибка таймаута с собственным типом: текст сообщения не используется для классификации. */
+export class TimeoutError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'TimeoutError'
+  }
+}
+
 function withTimeout(operation, ms, label) {
   const controller = new AbortController()
   let timer = null
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       controller.abort()
-      reject(new Error((label || 'операция') + ': превышено время ожидания'))
+      reject(new TimeoutError((label || 'операция') + ': превышено время ожидания'))
     }, ms)
   })
   let pending
@@ -154,6 +139,12 @@ export function apply(ctx) {
       try {
         const bytes = await fetchBytes(PRICING_URL)
         const parsed = parsePricingMarkdown(bytes.toString('utf8'))
+        if (parsed.partial) {
+          ctx.logger?.warn?.(
+            'expenses-panel: неполные колонки тарифов пропущены: %s',
+            parsed.skippedModels.join(', '),
+          )
+        }
         pricingState = {
           data: Object.assign({}, parsed, { source: PRICING_URL }),
           fetchedAt: Date.now(),
@@ -242,13 +233,25 @@ export function apply(ctx) {
     )
   }
 
+  function cloneModelPricing(entry) {
+    return {
+      ...entry,
+      cacheHit: entry.cacheHit ? { ...entry.cacheHit } : entry.cacheHit,
+      cacheMiss: entry.cacheMiss ? { ...entry.cacheMiss } : entry.cacheMiss,
+      output: entry.output ? { ...entry.output } : entry.output,
+    }
+  }
+
  function pricingPayload(state = pricingState) {
    const data = state.data
-   const models = Object.assign({}, data.models)
+   const models = {}
+   for (const name of Object.keys(data.models)) {
+     models[name] = cloneModelPricing(data.models[name])
+   }
    for (const entry of TARIFF_HISTORY) {
      for (const name of Object.keys(entry.models)) {
         const key = historicalTariffKey(name, entry.effectiveFromUtc)
-        models[key] = { ...entry.models[name] }
+        models[key] = cloneModelPricing(entry.models[name])
         if (entry.assumption) {
           models[key].assumption = true
         }
@@ -309,12 +312,10 @@ export function apply(ctx) {
     return { titles, failed }
   }
 
-  function readSessionLimited(id, force = false) {
-    const timeoutError = () => new Error('readSession: превышено время ожидания')
-    const wait = (state) => withTimeout(() => state.pending, SESSION_READ_TIMEOUT_MS, 'readSession').catch((error) => {
-      if (error && typeof error.message === 'string' && error.message.includes('превышено время ожидания')) {
-        state.timedOut = true
-      }
+  function readSessionLimited(id, force = false, timeoutMs = SESSION_READ_TIMEOUT_MS) {
+    const timeoutError = () => new TimeoutError('readSession: превышено время ожидания')
+    const wait = (state) => withTimeout(() => state.pending, timeoutMs, 'readSession').catch((error) => {
+      if (error instanceof TimeoutError) state.timedOut = true
       throw error
     })
 
@@ -345,6 +346,7 @@ export function apply(ctx) {
   }
 
   async function collect(force) {
+    const deadlineAt = Date.now() + COLLECT_DEADLINE_MS
     const raw = await withTimeout(
       (signal) => ctx.sessionQuery.listSessions(signal),
       SESSION_READ_TIMEOUT_MS,
@@ -427,6 +429,7 @@ export function apply(ctx) {
       else if (cached && cached.title) titles.set(id, cached.title)
     }
 
+    let deadlineExceeded = false
     const sessions = await mapLimit(records, READ_CONCURRENCY, async (record) => {
       const header = record.header
       const id = header.id
@@ -463,8 +466,17 @@ export function apply(ctx) {
         }
       }
 
+      const remaining = deadlineAt - Date.now()
+      if (remaining <= 0) {
+        deadlineExceeded = true
+        return cacheFailedRead()
+      }
       try {
-        const snapshot = await readSessionLimited(id, force)
+        const snapshot = await readSessionLimited(
+          id,
+          force,
+          Math.min(SESSION_READ_TIMEOUT_MS, remaining),
+        )
         if (!snapshot || typeof snapshot !== 'object' || !Array.isArray(snapshot.events)) {
           ctx.logger?.warn?.('expenses-panel: некорректный ответ readSession для %s', id)
           return cacheFailedRead()
@@ -486,6 +498,7 @@ export function apply(ctx) {
         })
         return Object.assign({}, row, { title })
       } catch (error) {
+        if (Date.now() >= deadlineAt) deadlineExceeded = true
         const message = errorText(error)
         ctx.logger?.warn?.('expenses-panel: не удалось прочитать сессию %s: %s', id, message)
         return cacheFailedRead()
@@ -501,6 +514,8 @@ export function apply(ctx) {
       today: todayKey,
       timezone: hostTimeZone(),
       invalidRecords,
+      partial: deadlineExceeded || invalidRecords > 0 || sessions.some((row) => row && row.error),
+      deadlineExceeded,
       skippedUsage: sessions.reduce(
         (total, row) => total + (row && typeof row.skippedUsage === 'number' ? row.skippedUsage : 0),
         0,

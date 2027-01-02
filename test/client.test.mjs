@@ -791,11 +791,16 @@ test('нулевой курс даёт предупреждение вместо
   }
   const cost = helpers.costOfUsage(groups, PRICING, 0)
   assert.equal(cost.rub, 0)
-  assert.ok(cost.missing.includes('курс ЦБ'))
+  assert.deepEqual(cost.missing, [])
+  assert.equal(cost.rateMissing, true)
   assert.equal(helpers.formatEstimate(cost), '—*')
   const warning = helpers.costWarning(cost)
   assert.ok(warning.includes('курса ЦБ'))
   assert.equal(warning.includes('для моделей'), false)
+  const summary = helpers.modelSummary([{ models: groups }], PRICING, 0)
+  assert.equal(summary[0].rateMissing, true)
+  assert.equal(summary[0].peakRateMissing, true)
+  assert.equal(summary[0].offPeakRateMissing, false)
   const columns = helpers
     .buildCsv([{ id: 'zero-rate', title: 'Zero', folder: '', modelNames: [], createdAt: 0, models: groups }], PRICING, 0, 'UTC')
     .slice(1)
@@ -804,6 +809,22 @@ test('нулевой курс даёт предупреждение вместо
     .split(';')
   assert.equal(columns[11], '')
   assert.equal(columns[13], 'да')
+})
+
+test('название модели «курс ЦБ» не путается с отсутствующим курсом', () => {
+  const zero = { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 }
+  const groups = {
+    'курс ЦБ': {
+      peak: { ...zero, input: 1000000 },
+      offPeak: zero,
+    },
+  }
+  const cost = helpers.costOfUsage(groups, PRICING, 100)
+  assert.equal(cost.rateMissing, false)
+  assert.deepEqual(cost.missing, ['курс ЦБ'])
+  const warning = helpers.costWarning(cost)
+  assert.ok(warning.includes('для моделей курс ЦБ'))
+  assert.equal(warning.includes('нет курса ЦБ'), false)
 })
 
 test('CSV-стоимость содержит только число или пустую ячейку, без звёздочки', () => {

@@ -14,13 +14,8 @@ import {
   UNKNOWN_PROVIDER,
   MODEL_KEY_SEP,
   TARIFF_HISTORY,
-  V4_PRO_FLASH_ROUTING_START_UTC,
 } from './constants.js'
 import { beijingDayKey } from './date-utils.js'
-
-function pad(value) {
-  return value < 10 ? '0' + value : String(value)
-}
 
 function folderName(path) {
   if (typeof path !== 'string' || !path) return null
@@ -149,7 +144,9 @@ function tariffHistoryFor(time) {
   if (time >= CURRENT_TARIFF_START_UTC) return null
   let found = null
   for (const entry of TARIFF_HISTORY) {
-    if (entry.effectiveFromUtc <= time) found = entry
+    if (entry.effectiveFromUtc <= time && (!found || entry.effectiveFromUtc > found.effectiveFromUtc)) {
+      found = entry
+    }
   }
   return found
 }
@@ -295,11 +292,6 @@ function foldSession(header, events, context) {
         usageGroup = historicalTariffKey(matched || info.model, period.effectiveFromUtc)
       }
     }
-    // Маршрутизация v4-pro -> Flash не применяется: по уточнению DeepSeek от 10.09.2026
-    // V4 Pro продолжает работу после 14.09.2026 с прежней тарификацией.
-    // if (!beforePeakPricing && isDirectDeepSeekProvider(info.provider) && shouldRouteV4ProToFlash(time)) {
-    //   usageGroup = 'deepseek-v4-flash' // будет тарифицироваться как Flash
-    // }
     const rateKey = beforePeakPricing ? 'offPeak' : isPeakTime(time, context.pricing) ? 'peak' : 'offPeak'
     addModelUsage(row.models, usageGroup, rateKey, tokens)
     if (isToday) {
@@ -390,17 +382,7 @@ function checkHolidaysFreshness(logger, now = Date.now()) {
   }
 }
 
-/**
- * Историческая проверка даты из первоначального анонса v4.1-Flash.
- * Не применяется: по уточнению DeepSeek от 10.09.2026 V4 Pro продолжает
- * работу после 14.09.2026 с прежней тарификацией.
- */
-function shouldRouteV4ProToFlash(time) {
-  return time >= V4_PRO_FLASH_ROUTING_START_UTC
-}
-
 export {
-  pad,
   folderName,
   emptyTokens,
   emptyTotals,
@@ -423,5 +405,4 @@ export {
   measureUsage,
   checkHolidaysFreshness,
   holidaysExpireSoon,
-  shouldRouteV4ProToFlash,
 }
