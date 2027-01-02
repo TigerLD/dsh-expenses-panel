@@ -1230,6 +1230,10 @@ test('клиент дочитывает сессии после deadlineExceeded
       assert.equal(calls, 1)
       assert.equal(hook.result.state.data.deadlineExceeded, true)
       assert.equal(helpers.text('deadlineNotice'), 'Собраны не все сессии, дочитываем…')
+      assert.equal(
+        helpers.deadlineNoticeText(hook.result.state.data, [], hook.result.deadlineExhausted),
+        'Собраны не все сессии, дочитываем…',
+      )
       for (let retry = 1; retry <= 3; retry += 1) {
         t.mock.timers.tick(3000)
         await flushRenders()
@@ -1239,6 +1243,11 @@ test('клиент дочитывает сессии после deadlineExceeded
       await flushRenders()
       assert.equal(calls, 4)
       assert.equal(hook.result.state.data.deadlineExceeded, true)
+      assert.equal(hook.result.deadlineExhausted, true)
+      assert.equal(
+        helpers.deadlineNoticeText(hook.result.state.data, [], hook.result.deadlineExhausted),
+        'Собраны не все сессии. Нажмите «Обновить», чтобы дочитать',
+      )
     } finally {
       hook.unmount()
     }
@@ -1294,6 +1303,10 @@ test('при stale-строках показывается предупрежд�
   assert.equal(
     helpers.deadlineNoticeText({ sessions: [], deadlineExceeded: true }, []),
     'Собраны не все сессии, дочитываем…',
+  )
+  assert.equal(
+    helpers.deadlineNoticeText(stalePayload, stalePayload.sessions, true),
+    'Собраны не все сессии. Нажмите «Обновить», чтобы дочитать',
   )
   assert.equal(helpers.deadlineNoticeText({ sessions: [] }, []), '')
 })

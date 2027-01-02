@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
       deadlineNotice: 'Собраны не все сессии, дочитываем…',
       deadlineStaleNotice: 'Часть данных из прошлого чтения, обновляем…',
+      deadlineExhaustedNotice: 'Собраны не все сессии. Нажмите «Обновить», чтобы дочитать',
       skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
       missingRate: 'Стоимость неполная: нет курса ЦБ (отмечено *).',
@@ -828,6 +829,7 @@ window.__ModuleLoader__.load({
           : { status: 'loading', data: null, error: null },
       )
       const deadlineRetries = React.useRef(0)
+      const deadlineExhausted = React.useRef(false)
 
       React.useEffect(() => {
         let alive = true
@@ -860,19 +862,29 @@ window.__ModuleLoader__.load({
             if (!data || typeof data !== 'object' || Array.isArray(data.sessions) === false) {
               throw new Error('bad-payload')
             }
+            const deadlineExceeded = data.deadlineExceeded === true
+            if (!deadlineExceeded) {
+              deadlineRetries.current = 0
+              deadlineExhausted.current = false
+            }
+            let scheduleDeadlineRetry = false
+            if (deadlineExceeded && data.ratesRefreshing !== true) {
+              if (deadlineRetries.current < STATS_DEADLINE_MAX_RETRIES) {
+                deadlineRetries.current += 1
+                deadlineExhausted.current = false
+                scheduleDeadlineRetry = true
+              } else {
+                deadlineExhausted.current = true
+              }
+            }
             lastPayload = data
-            if (data.deadlineExceeded !== true) deadlineRetries.current = 0
             setState({ status: 'ready', data, error: null })
             if (data.ratesRefreshing === true) {
               followUpTimer = setTimeout(() => {
                 if (!alive) return
                 setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
               }, 1500)
-            } else if (
-              data.deadlineExceeded === true &&
-              deadlineRetries.current < STATS_DEADLINE_MAX_RETRIES
-            ) {
-              deadlineRetries.current += 1
+            } else if (scheduleDeadlineRetry) {
               followUpTimer = setTimeout(() => {
                 if (!alive) return
                 setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
@@ -898,20 +910,29 @@ window.__ModuleLoader__.load({
 
       const refreshLogs = React.useCallback(() => {
         deadlineRetries.current = 0
+        deadlineExhausted.current = false
         setRequest((previous) => ({ id: previous.id + 1, logs: true, rates: false }))
       }, [])
 
       const refreshData = React.useCallback(() => {
         deadlineRetries.current = 0
+        deadlineExhausted.current = false
         setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
       }, [])
 
       const refreshRates = React.useCallback(() => {
         deadlineRetries.current = 0
+        deadlineExhausted.current = false
         setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: true }))
       }, [])
 
-      return { state, refreshLogs, refreshData, refreshRates }
+      return {
+        state,
+        refreshLogs,
+        refreshData,
+        refreshRates,
+        deadlineExhausted: deadlineExhausted.current,
+      }
     }
 
     function Metric(props) {
@@ -1009,8 +1030,9 @@ window.__ModuleLoader__.load({
       return parts.join('; ')
     }
 
-    function deadlineNoticeText(data, rows) {
+    function deadlineNoticeText(data, rows, exhausted) {
       if (!data || data.deadlineExceeded !== true) return ''
+      if (exhausted === true) return text('deadlineExhaustedNotice')
       const hasStale = Array.isArray(rows) && rows.some((row) => row && row.stale === true)
       return text(hasStale ? 'deadlineStaleNotice' : 'deadlineNotice')
     }
@@ -1448,7 +1470,7 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('partialError'))
         : null
 
-      const deadlineNoticeContent = deadlineNoticeText(data, rows)
+      const deadlineNoticeContent = deadlineNoticeText(data, rows, stats.deadlineExhausted)
       const deadlineNotice = deadlineNoticeContent
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, deadlineNoticeContent)
         : null
