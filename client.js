@@ -86,6 +86,8 @@ window.__ModuleLoader__.load({
       skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
       missingRate: 'Стоимость неполная: нет курса ЦБ (отмечено *).',
+      pricingFallbackLastKnown: 'Тарифы {model} не разобраны, использованы последние полученные',
+      pricingFallbackBaseline: 'Тарифы {model} не разобраны, использованы встроенные',
       unreadableHint: 'Журнал сессии не удалось прочитать. Подробности — в логе Harness.',
       timezoneNote: 'Даты и время в панели — по часовому поясу сервера.',
       inputBreakdown: 'Без кэша: {miss}; из кэша: {hit}; запись в кэш: {write}',
@@ -969,6 +971,26 @@ window.__ModuleLoader__.load({
       return parts.join(' ')
     }
 
+    function pricingFallbackText(pricing) {
+      if (!pricing || pricing.partial !== true || !Array.isArray(pricing.skippedModels)) return ''
+      const sources = pricing.priceSources && typeof pricing.priceSources === 'object'
+        ? pricing.priceSources
+        : {}
+      const models = pricing.models && typeof pricing.models === 'object' ? pricing.models : {}
+      const parts = []
+      for (const rawName of pricing.skippedModels) {
+        const name = String(rawName || '')
+        if (!name) continue
+        const source = sources[name] || (models[name] && models[name].priceSource)
+        if (source === 'lastKnown') {
+          parts.push(text('pricingFallbackLastKnown', { model: modelLabel(name) }))
+        } else if (source === 'baseline') {
+          parts.push(text('pricingFallbackBaseline', { model: modelLabel(name) }))
+        }
+      }
+      return parts.join('; ')
+    }
+
     function SourceInfo(props) {
       const pricing = props.pricing || {}
       const rate = props.rate || {}
@@ -1382,7 +1404,11 @@ window.__ModuleLoader__.load({
         : null
 
       const sourceWarningText = data
-        ? [sourceFailureText(pricing, rate), scheduleFallbackText(pricing)].filter(Boolean).join(' ')
+        ? [
+          sourceFailureText(pricing, rate),
+          scheduleFallbackText(pricing),
+          pricingFallbackText(pricing),
+        ].filter(Boolean).join(' ')
         : ''
       const sourceWarning = sourceWarningText
         ? h('div', { className: 'dxp-notice-inline dxp-source-warning', role: 'status' }, sourceWarningText)
@@ -1897,6 +1923,7 @@ window.__ModuleLoader__.load({
         modelSummaryForPeriod,
         peakRuleText,
         periodSummaryLabel,
+        pricingFallbackText,
         rateSummary,
         rowHasHistorical,
         rowHasAssumption,

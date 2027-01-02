@@ -104,6 +104,8 @@ export function apply(ctx) {
   let lastForcedAt = 0
   let lastForcedRatesAt = 0
   let lastResult = null
+  /** Модели последнего успешно разобранного тарифа — источник для неполных колонок. */
+  let lastLivePricingModels = null
 
   let pricingState = {
     data: BASELINE_PRICING,
@@ -131,6 +133,34 @@ export function apply(ctx) {
     return rateState.fetchedAt > 0 && Date.now() - rateState.fetchedAt < RATE_TTL_MS
   }
 
+  function pricingDataFromParse(parsed) {
+    const liveModels = {}
+    const models = {}
+    for (const name of Object.keys(parsed.models)) {
+      liveModels[name] = cloneModelPricing(parsed.models[name])
+      models[name] = cloneModelPricing(parsed.models[name])
+    }
+    const priceSources = {}
+    for (const name of parsed.skippedModels || []) {
+      const previous = lastLivePricingModels && lastLivePricingModels[name]
+      const fallback = previous || BASELINE_PRICING.models[name]
+      if (!fallback) continue
+      const source = previous ? 'lastKnown' : 'baseline'
+      models[name] = cloneModelPricing(fallback)
+      models[name].priceSource = source
+      priceSources[name] = source
+    }
+    lastLivePricingModels = Object.assign({}, lastLivePricingModels, liveModels)
+    return {
+      ...parsed,
+      source: PRICING_URL,
+      models,
+      partial: parsed.partial === true,
+      skippedModels: Array.isArray(parsed.skippedModels) ? parsed.skippedModels.slice() : [],
+      priceSources,
+    }
+  }
+
   function loadPricing(force) {
     if (!force && Date.now() < pricingState.retryAt) return Promise.resolve(pricingState)
     if (!force && pricingFresh()) return Promise.resolve(pricingState)
@@ -139,14 +169,15 @@ export function apply(ctx) {
       try {
         const bytes = await fetchBytes(PRICING_URL)
         const parsed = parsePricingMarkdown(bytes.toString('utf8'))
-        if (parsed.partial) {
+        const data = pricingDataFromParse(parsed)
+        if (data.partial) {
           ctx.logger?.warn?.(
             'expenses-panel: неполные колонки тарифов пропущены: %s',
-            parsed.skippedModels.join(', '),
+            data.skippedModels.join(', '),
           )
         }
         pricingState = {
-          data: Object.assign({}, parsed, { source: PRICING_URL }),
+          data,
           fetchedAt: Date.now(),
           live: true,
           error: null,
@@ -263,6 +294,10 @@ export function apply(ctx) {
       live: state.live,
       error: state.error,
       models,
+      partial: data.partial === true,
+      skippedModels: Array.isArray(data.skippedModels) ? data.skippedModels.slice() : [],
+      priceSources:
+        data.priceSources && typeof data.priceSources === 'object' ? { ...data.priceSources } : {},
       peakWindowsUtc: data.peakWindowsUtc,
       peakWeekdays: data.peakWeekdays,
       peakWindowsConfirmed: data.peakWindowsConfirmed,
