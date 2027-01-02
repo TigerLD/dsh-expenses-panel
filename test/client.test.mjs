@@ -1284,3 +1284,16 @@ test('смена запроса отменяет таймер повторног
     Object.assign(ReactStub, originalHooks)
   }
 })
+
+test('при stale-строках показывается предупреждение о прошлом чтении', () => {
+  const stalePayload = { sessions: [{ stale: true }], deadlineExceeded: true }
+  assert.equal(
+    helpers.deadlineNoticeText(stalePayload, stalePayload.sessions),
+    'Часть данных из прошлого чтения, обновляем…',
+  )
+  assert.equal(
+    helpers.deadlineNoticeText({ sessions: [], deadlineExceeded: true }, []),
+    'Собраны не все сессии, дочитываем…',
+  )
+  assert.equal(helpers.deadlineNoticeText({ sessions: [] }, []), '')
+})

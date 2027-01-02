@@ -1845,6 +1845,90 @@ test('исчерпание общего бюджета не помечает н�
   })
 })
 
+test('refresh=1 по общему дедлайну сохраняет здоровый кеш и перечитывает stale-сессии', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const ts = Date.UTC(2026, 11, 20, 2, 0, 0)
+  t.mock.timers.setTime(ts)
+  const total = 30
+  const records = Array.from({ length: total }, (_, index) => ({
+    header: { id: 'cache-' + index, createdAt: ts, cwd: '/work/app' },
+    live: false,
+  }))
+  const { fetchImpl } = createFetchStub()
+  let slow = false
+  let reads = 0
+  const snapshot = (id) => ({
+    session: { id, createdAt: ts },
+    events: [
+      {
+        type: 'assistant/message',
+        time: ts,
+        data: {
+          message: {
+            source: { kind: 'model', provider: 'deepseek-account', model: 'deepseek-flash' },
+          },
+          usage: { inputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+        },
+      },
+    ],
+  })
+  const plugin = createHarness({
+    records,
+    readSession: (id) => {
+      reads += 1
+      if (!slow) return snapshot(id)
+      return new Promise((resolve) => setTimeout(() => resolve(snapshot(id)), 8000))
+    },
+  })
+  const flush = async () => {
+    for (let index = 0; index < 8; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+  const sumInput = (payload) =>
+    payload.sessions.reduce((sum, row) => sum + (typeof row.input === 'number' ? row.input : 0), 0)
+
+  await withFetch(fetchImpl, async () => {
+    const before = await plugin.get('/expenses-panel/data?rates=1')
+    assert.equal(sumInput(before.payload), total * 10)
+    assert.equal(reads, total)
+
+    slow = true
+    const readsBeforeRefresh = reads
+    const refreshPromise = plugin.get('/expenses-panel/data?refresh=1')
+    while (reads < readsBeforeRefresh + 4) await flush()
+    for (let step = 0; step < 5; step += 1) {
+      t.mock.timers.tick(8000)
+      await flush()
+    }
+    assert.equal(reads, readsBeforeRefresh + 24)
+    t.mock.timers.tick(5000)
+    await flush()
+    const refreshed = await Promise.race([
+      refreshPromise,
+      new Promise((resolve) => setImmediate(() => resolve(null))),
+    ])
+    assert.ok(refreshed, 'refresh должен завершиться по общему дедлайну')
+    assert.equal(refreshed.payload.deadlineExceeded, true)
+    assert.equal(sumInput(refreshed.payload), sumInput(before.payload))
+    assert.ok(sumInput(refreshed.payload) >= sumInput(before.payload))
+    const staleRows = refreshed.payload.sessions.filter((row) => row.stale === true)
+    assert.equal(staleRows.length, 10)
+    assert.ok(staleRows.every((row) => row.error === null && row.input === 10))
+
+    t.mock.timers.tick(3000)
+    await flush()
+    slow = false
+    const readsAfterRefresh = reads
+    const after = await plugin.get('/expenses-panel/data')
+    await flush()
+    assert.equal(reads, readsAfterRefresh + 10, 'stale-сессии должны перечитаться')
+    assert.equal(after.payload.sessions.filter((row) => row.stale === true).length, 0)
+    assert.equal(after.payload.sessions.filter((row) => row.error).length, 0)
+    assert.equal(sumInput(after.payload), total * 10)
+  })
+})
+
 test('rates=1&refresh=1 после обновления курса не отдаёт старый payload', async () => {
   const originalNow = Date.now
   let fakeNow = Date.UTC(2026, 11, 20, 2, 0, 0)

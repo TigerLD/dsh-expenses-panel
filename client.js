@@ -86,6 +86,7 @@ window.__ModuleLoader__.load({
       panelError: 'Не удалось отобразить панель расходов.',
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
       deadlineNotice: 'Собраны не все сессии, дочитываем…',
+      deadlineStaleNotice: 'Часть данных из прошлого чтения, обновляем…',
       skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
       missingRate: 'Стоимость неполная: нет курса ЦБ (отмечено *).',
@@ -1008,6 +1009,12 @@ window.__ModuleLoader__.load({
       return parts.join('; ')
     }
 
+    function deadlineNoticeText(data, rows) {
+      if (!data || data.deadlineExceeded !== true) return ''
+      const hasStale = Array.isArray(rows) && rows.some((row) => row && row.stale === true)
+      return text(hasStale ? 'deadlineStaleNotice' : 'deadlineNotice')
+    }
+
     function SourceInfo(props) {
       const pricing = props.pricing || {}
       const rate = props.rate || {}
@@ -1441,8 +1448,9 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('partialError'))
         : null
 
-      const deadlineNotice = data && data.deadlineExceeded === true
-        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('deadlineNotice'))
+      const deadlineNoticeContent = deadlineNoticeText(data, rows)
+      const deadlineNotice = deadlineNoticeContent
+        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, deadlineNoticeContent)
         : null
 
       const skippedUsage = data ? count(data.skippedUsage) : 0
@@ -1661,8 +1669,8 @@ window.__ModuleLoader__.load({
             cards,
             missingNotice,
             partial,
-            deadlineNotice,
-            skippedUsageNotice,
+        deadlineNotice,
+        skippedUsageNotice,
             data && modelItems.length ? h(ModelSummary, { items: modelItems, period }) : null,
             toolbar,
             loading,
@@ -1932,6 +1940,7 @@ window.__ModuleLoader__.load({
         costOfUsage,
         csvCell,
         dayKeyInZone,
+        deadlineNoticeText,
         filterRows,
         findModelPricing,
         formatClock,

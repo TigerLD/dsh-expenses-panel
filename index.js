@@ -94,6 +94,8 @@ export function apply(ctx) {
   checkHolidaysFreshness(ctx.logger)
   /** id -> { row, live }: законченный журнал читается один раз. */
   const cache = new Map()
+  /** id, для которых новый запрос не уложился в бюджет: кеш не затёрт, нужно перечитать. */
+  const staleSessionIds = new Set()
   /** id -> { current, previous }: последнее чтение и вытесненное после таймаута. */
   const pendingSessionReads = new Map()
   let cacheDay = null
@@ -355,7 +357,10 @@ export function apply(ctx) {
   ) {
     const timeoutError = () => new TimeoutError('readSession: превышено время ожидания')
     const wait = (state) => withTimeout(() => state.pending, timeoutMs, 'readSession').catch((error) => {
-      if (error instanceof TimeoutError && markTimedOut) state.timedOut = true
+      if (error instanceof TimeoutError) {
+        if (markTimedOut) state.timedOut = true
+        else error.deadlineLimited = true
+      }
       throw error
     })
 
@@ -421,6 +426,7 @@ export function apply(ctx) {
     const ruleSignature = JSON.stringify([pricing.peakWindowsUtc, pricing.peakWeekdays])
     if (cacheDay !== todayKey || cacheRule !== ruleSignature) {
       cache.clear()
+      staleSessionIds.clear()
       cacheDay = todayKey
       cacheRule = ruleSignature
     }
@@ -477,6 +483,7 @@ export function apply(ctx) {
       const live = record.live === true
       const cached = cache.get(id)
       const cacheFailedRead = () => {
+        staleSessionIds.delete(id)
         const row = blankRow(header, SESSION_READ_ERROR_MESSAGE)
         cache.set(id, {
           row,
@@ -488,8 +495,16 @@ export function apply(ctx) {
         })
         return Object.assign({}, row, { title })
       }
+      const staleRow = () => {
+        if (!cached || !cached.row || cached.row.error) return null
+        staleSessionIds.add(id)
+        return Object.assign({}, cached.row, {
+          title: titles.get(id) || cached.title || null,
+          stale: true,
+        })
+      }
 
-      if (!force && cached && !cached.row.error && !live && !cached.live) {
+      if (!force && cached && !cached.row.error && !live && !cached.live && !staleSessionIds.has(id)) {
         // SessionRecord не содержит updatedAt/mtime/size/числа событий,
         // поэтому недавнюю законченную сессию перечитываем раз в 5 минут.
         const lastActive =
@@ -509,6 +524,8 @@ export function apply(ctx) {
       const remaining = deadlineAt - Date.now()
       if (remaining <= 0) {
         deadlineExceeded = true
+        const stale = staleRow()
+        if (stale) return stale
         return cacheFailedRead()
       }
       try {
@@ -532,6 +549,7 @@ export function apply(ctx) {
             : 0
         const row = foldSession(session, snapshot.events.slice(inherited), context)
         const title = titles.get(id) || null
+        staleSessionIds.delete(id)
         cache.set(id, {
           row,
           live,
@@ -542,15 +560,26 @@ export function apply(ctx) {
         })
         return Object.assign({}, row, { title })
       } catch (error) {
-        if (Date.now() >= deadlineAt) deadlineExceeded = true
+        const deadlineTimeout = error instanceof TimeoutError && error.deadlineLimited === true
+        if (deadlineTimeout || Date.now() >= deadlineAt) deadlineExceeded = true
         const message = errorText(error)
         ctx.logger?.warn?.('expenses-panel: не удалось прочитать сессию %s: %s', id, message)
+        if (deadlineTimeout) {
+          const stale = staleRow()
+          if (stale) return stale
+        }
         return cacheFailedRead()
       }
     })
 
     for (const id of cache.keys()) {
-      if (!seen.has(id)) cache.delete(id)
+      if (!seen.has(id)) {
+        cache.delete(id)
+        staleSessionIds.delete(id)
+      }
+    }
+    for (const id of staleSessionIds) {
+      if (!seen.has(id)) staleSessionIds.delete(id)
     }
 
     return {
