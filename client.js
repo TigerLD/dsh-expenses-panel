@@ -21,6 +21,8 @@ window.__ModuleLoader__.load({
     const NUMBER_LOCALE = 'ru-RU'
     /** Должна совпадать с version в package.json — это проверяется тестом. */
     const PLUGIN_VERSION = '1.1.11'
+    const STATS_DEADLINE_RETRY_MS = 3000
+    const STATS_DEADLINE_MAX_RETRIES = 3
 
     /**
      * Интерфейс панели всегда русский: один и тот же словарь регистрируется
@@ -83,6 +85,7 @@ window.__ModuleLoader__.load({
       createdLabel: 'Создана:',
       panelError: 'Не удалось отобразить панель расходов.',
       partialError: 'Часть журналов не прочитана — итоги могут быть неполными.',
+      deadlineNotice: 'Собраны не все сессии, дочитываем…',
       skippedUsageNotice: 'Некоторые значения usage некорректны и пропущены ({count}) — стоимость может быть неполной.',
       missingPrices: 'Стоимость неполная: для моделей {models} нет применимого тарифа DeepSeek (отмечено *).',
       missingRate: 'Стоимость неполная: нет курса ЦБ (отмечено *).',
@@ -823,6 +826,7 @@ window.__ModuleLoader__.load({
           ? { status: 'ready', data: lastPayload, error: null }
           : { status: 'loading', data: null, error: null },
       )
+      const deadlineRetries = React.useRef(0)
 
       React.useEffect(() => {
         let alive = true
@@ -856,12 +860,22 @@ window.__ModuleLoader__.load({
               throw new Error('bad-payload')
             }
             lastPayload = data
+            if (data.deadlineExceeded !== true) deadlineRetries.current = 0
             setState({ status: 'ready', data, error: null })
             if (data.ratesRefreshing === true) {
               followUpTimer = setTimeout(() => {
                 if (!alive) return
                 setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
               }, 1500)
+            } else if (
+              data.deadlineExceeded === true &&
+              deadlineRetries.current < STATS_DEADLINE_MAX_RETRIES
+            ) {
+              deadlineRetries.current += 1
+              followUpTimer = setTimeout(() => {
+                if (!alive) return
+                setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
+              }, STATS_DEADLINE_RETRY_MS)
             }
           })
           .catch((error) => {
@@ -882,14 +896,17 @@ window.__ModuleLoader__.load({
       }, [request.id])
 
       const refreshLogs = React.useCallback(() => {
+        deadlineRetries.current = 0
         setRequest((previous) => ({ id: previous.id + 1, logs: true, rates: false }))
       }, [])
 
       const refreshData = React.useCallback(() => {
+        deadlineRetries.current = 0
         setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: false }))
       }, [])
 
       const refreshRates = React.useCallback(() => {
+        deadlineRetries.current = 0
         setRequest((previous) => ({ id: previous.id + 1, logs: false, rates: true }))
       }, [])
 
@@ -1424,6 +1441,10 @@ window.__ModuleLoader__.load({
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('partialError'))
         : null
 
+      const deadlineNotice = data && data.deadlineExceeded === true
+        ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' }, text('deadlineNotice'))
+        : null
+
       const skippedUsage = data ? count(data.skippedUsage) : 0
       const skippedUsageNotice = skippedUsage > 0
         ? h('div', { className: 'dxp-notice dxp-notice-inline', role: 'status' },
@@ -1640,6 +1661,7 @@ window.__ModuleLoader__.load({
             cards,
             missingNotice,
             partial,
+            deadlineNotice,
             skippedUsageNotice,
             data && modelItems.length ? h(ModelSummary, { items: modelItems, period }) : null,
             toolbar,
@@ -1925,6 +1947,9 @@ window.__ModuleLoader__.load({
         periodSummaryLabel,
         pricingFallbackText,
         rateSummary,
+        useStats,
+        STATS_DEADLINE_RETRY_MS,
+        STATS_DEADLINE_MAX_RETRIES,
         rowHasHistorical,
         rowHasAssumption,
         scheduleFallbackText,

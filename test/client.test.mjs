@@ -1089,3 +1089,198 @@ test('сводка по уже отфильтрованным строкам с�
     helpers.modelSummaryForPeriod(rows, options, PRICING, 100),
   )
 })
+
+function createHookHarness(renderHook) {
+  const slots = []
+  let hookIndex = 0
+  let pendingEffects = []
+  let result
+  let renderScheduled = false
+  let mounted = true
+
+  function depsChanged(previous, next) {
+    if (!previous || !next) return true
+    if (previous.length !== next.length) return true
+    for (let index = 0; index < previous.length; index += 1) {
+      if (!Object.is(previous[index], next[index])) return true
+    }
+    return false
+  }
+
+  function scheduleRender() {
+    if (!mounted || renderScheduled) return
+    renderScheduled = true
+    setImmediate(() => {
+      renderScheduled = false
+      if (mounted) render()
+    })
+  }
+
+  function render() {
+    hookIndex = 0
+    pendingEffects = []
+    result = renderHook()
+    const effects = pendingEffects
+    pendingEffects = []
+    for (const effect of effects) {
+      if (typeof effect.previousCleanup === 'function') effect.previousCleanup()
+      const cleanup = effect.fn()
+      slots[effect.index] = { kind: 'effect', deps: effect.deps, cleanup }
+    }
+  }
+
+  ReactStub.useState = (initial) => {
+    const index = hookIndex
+    hookIndex += 1
+    if (!slots[index]) {
+      slots[index] = { kind: 'state', value: typeof initial === 'function' ? initial() : initial }
+    }
+    return [
+      slots[index].value,
+      (updater) => {
+        if (!mounted) return
+        const previous = slots[index].value
+        const next = typeof updater === 'function' ? updater(previous) : updater
+        if (Object.is(next, previous)) return
+        slots[index].value = next
+        scheduleRender()
+      },
+    ]
+  }
+
+  ReactStub.useRef = (initial) => {
+    const index = hookIndex
+    hookIndex += 1
+    if (!slots[index]) slots[index] = { kind: 'ref', current: initial }
+    return slots[index]
+  }
+
+  ReactStub.useCallback = (fn, deps) => {
+    const index = hookIndex
+    hookIndex += 1
+    const previous = slots[index]
+    if (!previous || depsChanged(previous.deps, deps)) slots[index] = { kind: 'callback', fn, deps }
+    return slots[index].fn
+  }
+
+  ReactStub.useEffect = (fn, deps) => {
+    const index = hookIndex
+    hookIndex += 1
+    const previous = slots[index]
+    if (!previous || depsChanged(previous.deps, deps)) {
+      pendingEffects.push({
+        index,
+        fn,
+        deps,
+        previousCleanup: previous && previous.cleanup,
+      })
+    }
+  }
+
+  render()
+
+  return {
+    get result() {
+      return result
+    },
+    unmount() {
+      mounted = false
+      for (const slot of slots) {
+        if (slot && typeof slot.cleanup === 'function') slot.cleanup()
+      }
+    },
+  }
+}
+
+async function flushRenders() {
+  for (let index = 0; index < 20; index += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
+function deadlinePayload(deadlineExceeded) {
+  return {
+    sessions: [],
+    deadlineExceeded,
+    generatedAt: 1,
+    pricing: { models: {} },
+    rate: {},
+    timezone: 'UTC',
+  }
+}
+
+test('клиент дочитывает сессии после deadlineExceeded не более трёх раз подряд', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const originalFetch = globalThis.fetch
+  const originalHooks = {
+    useState: ReactStub.useState,
+    useEffect: ReactStub.useEffect,
+    useRef: ReactStub.useRef,
+    useCallback: ReactStub.useCallback,
+  }
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    return { ok: true, async json() { return deadlinePayload(true) } }
+  }
+  try {
+    const hook = createHookHarness(() => helpers.useStats())
+    try {
+      await flushRenders()
+      assert.equal(calls, 1)
+      assert.equal(hook.result.state.data.deadlineExceeded, true)
+      assert.equal(helpers.text('deadlineNotice'), 'Собраны не все сессии, дочитываем…')
+      for (let retry = 1; retry <= 3; retry += 1) {
+        t.mock.timers.tick(3000)
+        await flushRenders()
+        assert.equal(calls, 1 + retry)
+      }
+      t.mock.timers.tick(3000)
+      await flushRenders()
+      assert.equal(calls, 4)
+      assert.equal(hook.result.state.data.deadlineExceeded, true)
+    } finally {
+      hook.unmount()
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    Object.assign(ReactStub, originalHooks)
+  }
+})
+
+test('смена запроса отменяет таймер повторного дочитывания', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const originalFetch = globalThis.fetch
+  const originalHooks = {
+    useState: ReactStub.useState,
+    useEffect: ReactStub.useEffect,
+    useRef: ReactStub.useRef,
+    useCallback: ReactStub.useCallback,
+  }
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    const deadlineExceeded = calls === 1
+    return { ok: true, async json() { return deadlinePayload(deadlineExceeded) } }
+  }
+  try {
+    const hook = createHookHarness(() => helpers.useStats())
+    try {
+      await flushRenders()
+      assert.equal(calls, 1)
+      assert.equal(hook.result.state.data.deadlineExceeded, true)
+      hook.result.refreshData()
+      await flushRenders()
+      assert.equal(calls, 2)
+      assert.equal(hook.result.state.data.deadlineExceeded, false)
+      t.mock.timers.tick(3000)
+      await flushRenders()
+      assert.equal(calls, 2, 'отменённый таймер не должен запускать ещё один запрос')
+    } finally {
+      hook.unmount()
+    }
+  } finally {
+    globalThis.fetch = originalFetch
+    Object.assign(ReactStub, originalHooks)
+  }
+})
